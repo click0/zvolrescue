@@ -415,6 +415,22 @@ tagged. `v0.7.1` is the release that carries those six.
   have only those — is a step of the release procedure
   (`docs/RELEASING.md`, step 2) and runs only then.
 
+* **An advisory against the curve arithmetic under the signatures is on
+  record, with why it does not reach these builds.** RUSTSEC-2026-0620
+  is a fault in the AVX-512 backend of `curve25519-dalek`, which
+  `ed25519-dalek` 2 takes for the signatures `zvolreport` makes and
+  checks. The version in `Cargo.lock`, 4.1.3, compiles that backend only
+  when the compiler is a nightly one, and the releases, the FreeBSD
+  port, the AUR package and CI are built by stable, where the backend
+  does not exist: no binary that was released has it. `deny.toml` names
+  the advisory and says so, and the dependency check, which the advisory
+  had turned red, passes again. A build from source by a nightly
+  compiler, run on a processor with AVX-512 IFMA, would have the
+  backend; `RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'` leaves
+  it out. The fix is in `curve25519-dalek` 5.1.0, which only
+  `ed25519-dalek` 3 takes; the entry goes when the workspace moves to
+  it.
+
 ## v0.9.18 — 2026-11-25
 
 **A pool with no uberblock left is read at the headers the carver found.**
