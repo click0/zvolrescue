@@ -375,6 +375,32 @@ tagged. `v0.7.1` is the release that carries those six.
   volume's: of the newest 8K candidates, all were `vm/big`'s); and the
   satellites job makes room on the runner's disk for it. Published as
   `sat-large-v1` (850 MB), pinned, and `held` in the published job.
+* **The readers are fuzzed, not only the parsers.** The eight fuzz
+  targets gave one block to the parser of one block; nothing above the
+  parsers was fuzzed, and a flipped byte of a finished image does not
+  reach it either: the checksum of its block refuses it first. Nine
+  targets are new. `pool` reads a whole fixture pool the way the
+  programs read one — labels, uberblocks, the MOS, the dataset tree,
+  volumes, filesystem trees, a removed vdev's mapping, a checkpoint,
+  raidz and two top-level vdevs, compressed blocks, and a scan of raw
+  space over the same members — with its metadata changed *while the
+  pool is built* (`zfs_read::fixture::mutating`, `zfs_read::damaged`):
+  each block before its checksum is taken for the pointer to it, each
+  label before it is sealed. `objects` reads ZAPs of either kind and
+  arrays of dnodes whose blocks are the input, stored under checksums
+  that pass. `crypt` unwraps keys of any length under any suite and
+  decrypts blocks under any pointer. `text` is what a run is given by
+  hand: a ddrescue map, a layout in `--hints` and reads through it, a
+  time for `--before`, names to print. `raidz` and `draid` hold the
+  column layouts to their own rules on any geometry a label can name,
+  and RAIDZ parity to giving back whatever columns are taken away;
+  `ranges` holds the set a space map replays into against a flag for
+  each unit; `signature` is the superblocks a volume is recognised by;
+  `attrs` is what hangs off a parsed header. All seventeen run in CI on
+  every push, 30 seconds each. What `pool` finds is written out as
+  member images by the new example `mkdamaged`, so that the five
+  programs can be run over it: 9,776 runs of them over 400 inputs of
+  its corpus ended in no panic and no hang.
 
 ### Changed
 

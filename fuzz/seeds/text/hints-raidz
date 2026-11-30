@@ -1,0 +1,1 @@
+{"name": "tank", "ashift": 12, "tops": [{"kind": "raidz", "nparity": 1, "members": ["m0", null, {"path": "m2", "base": 4096}]}]}

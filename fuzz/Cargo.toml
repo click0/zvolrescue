@@ -1,4 +1,5 @@
-# cargo-fuzz targets for the parsers of zfs-ondisk (SPEC §9, N-04).
+# cargo-fuzz targets for the parsers of zfs-ondisk and the readers of
+# zfs-read above them (SPEC §9, N-04).
 #
 # Not a workspace member: libFuzzer needs a nightly toolchain and
 # sanitizer flags, and the workspace builds on stable. Run one with
@@ -8,6 +9,16 @@
 #
 # from the repository root; CI runs every target for a bounded time on
 # every push (`cargo +nightly fuzz list` names them).
+#
+# `pool` reads a whole fixture pool damaged under its checksums
+# (zfs_read::damaged) and is several times faster without the address
+# sanitizer, which has little to find in a workspace that forbids
+# unsafe code:
+#
+#     cargo +nightly fuzz run --sanitizer none pool fuzz/corpus/pool fuzz/seeds/pool -- -max_len=256
+#
+# What it finds can be written out as member images for the programs
+# themselves: `cargo run -p zfs-read --example mkdamaged -- DIR INPUT`.
 [package]
 name = "zfs-ondisk-fuzz"
 version = "0.0.0"
@@ -20,6 +31,9 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 zfs-ondisk = { path = "../crates/zfs-ondisk" }
+zfs-read = { path = "../crates/zfs-read" }
+zvolrescue-io = { path = "../crates/zvolrescue-io" }
+zvol-common = { path = "../crates/zvol-common" }
 
 [[bin]]
 name = "nvlist"
@@ -73,6 +87,69 @@ bench = false
 [[bin]]
 name = "part"
 path = "fuzz_targets/part.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pool"
+path = "fuzz_targets/pool.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "raidz"
+path = "fuzz_targets/raidz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "draid"
+path = "fuzz_targets/draid.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signature"
+path = "fuzz_targets/signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ranges"
+path = "fuzz_targets/ranges.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "attrs"
+path = "fuzz_targets/attrs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypt"
+path = "fuzz_targets/crypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "objects"
+path = "fuzz_targets/objects.rs"
 test = false
 doc = false
 bench = false

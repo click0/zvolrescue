@@ -131,7 +131,7 @@ jobs:
           # The fuzz crate's lockfile names the workspace crates at their
           # version too: it kept 0.8.5 through 0.9.12, and every fuzz build
           # rewrote it.
-          for c in zfs-ondisk edonr; do
+          for c in zfs-ondisk edonr zfs-read zvolrescue-io zvol-common; do
             got=$(awk -v c="$c" '$0 == "name = \"" c "\"" { getline; gsub(/version = |"/, ""); print; exit }' fuzz/Cargo.lock)
             test "$got" = "$v" || { echo "::error::fuzz/Cargo.lock has $c at $got, not $v; cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null refreshes it"; exit 1; }
           done
@@ -1708,7 +1708,7 @@ jobs:
           tests/zstd-bench.sh ./target/release/zvolrescue ./target/release/examples/mkfixture ./target/release/examples/zstd-bench /tmp/zstd 64 3 | tee /tmp/zstd.md
 
   fuzz:
-    name: Fuzz the parsers (bounded, every push)
+    name: Fuzz the parsers and the readers (bounded, every push)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -1721,12 +1721,24 @@ jobs:
         run: |
           # The parsers of zfs-ondisk on hostile input: a nvlist, a block
           # pointer, a dnode, a ZAP, an uberblock, every bonus buffer,
-          # every decompressor, a partition table. Each starts from one
-          # well-formed instance (fuzz/seeds, written by the example
-          # `fuzz-seeds` and read back by the parser it feeds) and runs
-          # under the address sanitizer for a bounded time; a panic, an
-          # abort or a run past the time limit on one input fails the
-          # job with that input saved under fuzz/artifacts.
+          # every decompressor, a partition table, the superblocks a
+          # volume is recognised by, and what hangs off a parsed header
+          # (`attrs`). Arithmetic held to its own rules: where the columns
+          # of a block lie on raidz and dRAID and that parity gives back
+          # what is taken away, a set of ranges against a model of it.
+          # And the readers above the parsers: a whole pool with its
+          # metadata damaged under checksums that pass, read the way the
+          # programs read one (`pool`); objects whose blocks are the
+          # input (`objects`); an encrypted dataset's keys and blocks
+          # (`crypt`); and the text a run is given by hand — a ddrescue
+          # map, a layout in --hints, a time, a name (`text`). Each
+          # starts from well-formed instances (fuzz/seeds, written by the
+          # example `fuzz-seeds` and read back by the parser they feed)
+          # and runs under the address sanitizer for a bounded time; a
+          # panic — an overflow among them, which a release build does
+          # not check — an abort or a run past the time limit on one
+          # input fails the job with that input saved under
+          # fuzz/artifacts.
           cargo fuzz build
           fail=0
           for t in $(cargo fuzz list); do

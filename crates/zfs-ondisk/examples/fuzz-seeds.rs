@@ -191,6 +191,166 @@ fn main() {
     glabel[36..44].copy_from_slice(&((64u64 << 20) + 512).to_le_bytes());
     put(out, "part", "glabel", &glabel);
 
+    // RAIDZ and dRAID arithmetic: a geometry, a block, what is lost.
+    // raidz2 of six at ashift 12, eight sectors, two columns gone.
+    put(
+        out,
+        "raidz",
+        "raidz2-two-lost",
+        &[1, 3, 3, 7, 0x10, 0, 0, 0, 2, 2, 5, b'z', b'f', b's'],
+    );
+    // raidz1 of three past the first megabyte, where parity and the
+    // first data column change places.
+    put(
+        out,
+        "raidz",
+        "raidz1-swapped",
+        &[0, 1, 0, 2, 0x00, 0x08, 0, 0, 1, 1, 9, 9],
+    );
+    // draid1:8d:10c:1s, one group; and draid2:4d:11c:2s of three.
+    put(
+        out,
+        "draid",
+        "8d-10c-1s",
+        &[8, 1, 1, 10, 1, 3, 4, 0, 0, 0, 0, 0],
+    );
+    put(
+        out,
+        "draid",
+        "4d-11c-2s",
+        &[4, 2, 2, 11, 3, 0, 40, 9, 9, 0, 0, 1],
+    );
+
+    // The front of a volume with an ext superblock, as the sample
+    // volume of the fixtures has: the magic, 4 KiB blocks, 8192 of them.
+    let mut ext = vec![0u8; 2048];
+    ext[1024 + 0x38..1024 + 0x3a].copy_from_slice(&0xef53u16.to_le_bytes());
+    ext[1024 + 0x18..1024 + 0x1c].copy_from_slice(&2u32.to_le_bytes());
+    ext[1024 + 0x04..1024 + 0x08].copy_from_slice(&8192u32.to_le_bytes());
+    ext[1024 + 0x78..1024 + 0x7f].copy_from_slice(b"fixture");
+    put(out, "signature", "ext", &ext);
+    let mut ntfs = vec![0u8; 512];
+    ntfs[3..11].copy_from_slice(b"NTFS    ");
+    ntfs[11..13].copy_from_slice(&512u16.to_le_bytes());
+    ntfs[13] = 8;
+    ntfs[0x28..0x30].copy_from_slice(&(1u64 << 21).to_le_bytes());
+    put(out, "signature", "ntfs", &ntfs);
+    let mut xfs = vec![0u8; 512];
+    xfs[0..4].copy_from_slice(b"XFSB");
+    xfs[4..8].copy_from_slice(&4096u32.to_be_bytes());
+    xfs[8..16].copy_from_slice(&(1u64 << 18).to_be_bytes());
+    put(out, "signature", "xfs", &xfs);
+
+    // Steps of a range set: add, add beside it, take the middle out.
+    put(
+        out,
+        "ranges",
+        "add-add-remove",
+        &[0, 16, 0, 32, 0, 48, 0, 16, 1, 24, 0, 8, 0, 0, 1, 95],
+    );
+
+    // What `attrs` takes apart is what the other targets parse: the
+    // same block pointer, the same ZAP blocks, the same uberblock.
+    let bp_seed: Vec<u8> = bp.0.iter().flat_map(|w| w.to_le_bytes()).collect();
+    put(out, "attrs", "blkptr", &bp_seed);
+    put(
+        out,
+        "attrs",
+        "micro",
+        &zap::encode::micro(512, &[("a", 1), ("bb", 2)]),
+    );
+    put(out, "attrs", "uberblock", &ub);
+
+    // The pool target: the first byte is the pool, and nothing after it
+    // is the pool as built. One with a change, to show the shape: site
+    // 0, offset 0x10, store two bytes.
+    for n in 0..12u8 {
+        put(out, "pool", &format!("pool-{n}"), &[n]);
+    }
+    put(
+        out,
+        "pool",
+        "pool-0-one-change",
+        &[0, 0, 0, 0x10, 0, 0x10, 0xff, 0xff],
+    );
+
+    // The text a run is given, the first byte saying which: a ddrescue
+    // map (0), a layout by hand whose members are named m0… (1), a time
+    // (2), a list of digests (3), a name to print (4).
+    put(
+        out,
+        "text",
+        "mapfile",
+        b"\x00# Mapfile. Created by GNU ddrescue version 1.27\n# current_pos  current_status  current_pass\n0x00100000     +               1\n#      pos        size  status\n0x00000000  0x00100000  +\n0x00100000  0x00001000  -\n0x00101000  0x03EFF000  +\n",
+    );
+    put(
+        out,
+        "text",
+        "hints-raidz",
+        b"\x01{\"name\": \"tank\", \"ashift\": 12, \"tops\": [{\"kind\": \"raidz\", \"nparity\": 1, \"members\": [\"m0\", null, {\"path\": \"m2\", \"base\": 4096}]}]}",
+    );
+    put(
+        out,
+        "text",
+        "hints-draid-and-mirror",
+        b"\x01{\"guid\": \"0x4242\", \"tops\": [{\"kind\": \"draid\", \"ashift\": 9, \"nparity\": 1, \"draid_ndata\": 2, \"draid_nspares\": 1, \"draid_ngroups\": 1, \"members\": [\"m0\", \"m1\", \"m2\", \"m3\"]}, {\"kind\": \"mirror\", \"ashift\": 12, \"members\": [\"m4\", \"m5\"]}]}",
+    );
+    put(out, "text", "time", b"\x022025-09-05T19:20:00Z");
+    put(out, "text", "digests", b"\x03sha1,md5");
+    put(out, "text", "name", b"\x04tank/vm/disk0\x1b[1A@before");
+
+    // Objects made of the input's blocks: the first byte is the shape
+    // (bits 0-2 the block size from 512 up, bit 3 two levels), the second
+    // what the object is. A fat ZAP of a header and one leaf, 4 KiB
+    // each; a microzap of one block; and a block of two dnodes.
+    let fat = [
+        vec![3u8, 0],
+        zap::encode::fat_header(4096, 1, 2),
+        zap::encode::leaf(
+            4096,
+            &[
+                ("a", 8, 1u64.to_be_bytes().to_vec()),
+                ("bb", 1, b"x".to_vec()),
+            ],
+        ),
+    ]
+    .concat();
+    put(out, "objects", "fat-zap", &fat);
+    put(
+        out,
+        "objects",
+        "microzap",
+        &[
+            vec![0u8, 0],
+            zap::encode::micro(512, &[("a", 1), ("bb", 2)]),
+        ]
+        .concat(),
+    );
+    put(
+        out,
+        "objects",
+        "two-dnodes",
+        &[vec![1u8, 1], dnode.clone(), dnode.clone()].concat(),
+    );
+    put(
+        out,
+        "objects",
+        "fat-zap-two-levels",
+        &[vec![3u8 | 8, 0], fat[2..].to_vec()].concat(),
+    );
+
+    // An encrypted dataset's key and one block: the suite (8 is
+    // aes-256-gcm), the key's version, which lengths are the usual ones
+    // (0: all), the key format; then IV, MAC, wrapped master key, wrapped
+    // HMAC key, a block pointer, the block.
+    let mut crypt = vec![8u8, 1, 0, 2];
+    crypt.extend((0..12 + 16 + 32 + 64).map(|i| (i * 7) as u8));
+    crypt.extend(bp.0.iter().flat_map(|w| w.to_le_bytes()));
+    crypt.extend([0x5au8; 512]);
+    put(out, "crypt", "aes-256-gcm", &crypt);
+    crypt[0] = 4;
+    put(out, "crypt", "aes-128-ccm", &crypt);
+
     // A seed the parser rejects is a seed wasted, so each is read back
     // by the parser its target calls before it is written.
     use zfs_ondisk::{compress, geom, nvlist, Endian};
@@ -236,5 +396,19 @@ fn main() {
         "zle seed"
     );
     assert!(geom::parse(&glabel).is_some(), "glabel seed");
+    use zfs_ondisk::signature;
+    for (name, image) in [("ext", &ext), ("ntfs", &ntfs), ("xfs", &xfs)] {
+        let read = |at: u64, len: usize| {
+            image
+                .get(at as usize..at as usize + len)
+                .map(<[u8]>::to_vec)
+        };
+        assert!(!signature::identify(&read).is_empty(), "{name} seed");
+    }
+    assert!(
+        zfs_ondisk::draid::Config::new(8, 1, 1, 10, 1).is_ok()
+            && zfs_ondisk::draid::Config::new(4, 2, 2, 11, 3).is_ok(),
+        "draid seeds"
+    );
     eprintln!("seeds written to {} and read back", out.display());
 }

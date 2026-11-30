@@ -1,0 +1,1 @@
+{"guid": "0x4242", "tops": [{"kind": "draid", "ashift": 9, "nparity": 1, "draid_ndata": 2, "draid_nspares": 1, "draid_ngroups": 1, "members": ["m0", "m1", "m2", "m3"]}, {"kind": "mirror", "ashift": 12, "members": ["m4", "m5"]}]}
