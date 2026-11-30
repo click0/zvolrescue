@@ -27,6 +27,12 @@ pub const REPORT_VERSION: u32 = 2;
 /// nothing a later one added.
 pub const OLDEST_REPORT_VERSION: u32 = 1;
 
+/// The report format from which every log has its byte count
+/// ([`LogRef::bytes`]): the count is older than this format, and no
+/// build that writes the format leaves it out. A report of an earlier
+/// format may have been built before there was one.
+pub const LOG_BYTES_SINCE: u32 = 2;
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }

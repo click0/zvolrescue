@@ -590,6 +590,39 @@ fn a_carved_volume_is_named_and_an_older_report_still_verifies() {
         assert_eq!(code, 4, "format {version}, named {named}: {out}{err}");
         assert!(out.contains("extractions[0]: the report says"), "{out}");
     }
+
+    // How many bytes of its log a report is of. Format 2 always says;
+    // format 1 may be from before that was written, and is then of the
+    // whole log. Taken from the report, the count was held to itself:
+    // a report of format 2 with it removed was a `report PASS`.
+    let without_bytes = |version: u32| {
+        let mut v = built.clone();
+        v["report_version"] = version.into();
+        if version == 1 {
+            let e = v["extractions"][0].as_object_mut().unwrap();
+            e.remove("dataset_name");
+            e.remove("dataset_guid");
+            e.remove("command");
+        }
+        let log = v["logs"][0].as_object_mut().unwrap();
+        assert!(log.remove("bytes").is_some(), "{built}");
+        std::fs::write(&r, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    };
+    without_bytes(2);
+    let (code, out, err) = run(&["verify", &r]);
+    assert_eq!(code, 4, "{out}{err}");
+    assert!(out.contains("logs[0]: the report says"), "{out}");
+    without_bytes(1);
+    let (code, out, err) = run(&["verify", &r]);
+    assert_eq!(code, 0, "{out}{err}");
+    // And of the whole log it is: a record appended since is not said
+    // and passed over, it is a log that no longer hashes as recorded.
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str(&format!("{record}\n"));
+    std::fs::write(&log, text).unwrap();
+    let (code, out, err) = run(&["verify", &r]);
+    assert_eq!(code, 4, "{out}{err}");
+    assert!(out.contains("log       FAIL"), "{out}");
 }
 
 /// An empty file, or `/dev/null`, is not a log of a case: a report built

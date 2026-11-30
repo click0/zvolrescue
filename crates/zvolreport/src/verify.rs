@@ -13,7 +13,7 @@ use serde::Serialize;
 use zvol_common::evidence::{digests_of_prefix, Extra};
 use zvol_common::{exit, Format, Global};
 
-use crate::model::{Report, OLDEST_REPORT_VERSION, REPORT_VERSION};
+use crate::model::{Report, LOG_BYTES_SINCE, OLDEST_REPORT_VERSION, REPORT_VERSION};
 
 /// Options of a `verify` run.
 pub struct Options {
@@ -412,7 +412,18 @@ fn against_logs(at: &Path, report: &Report, logs: &[(&crate::model::LogRef, Path
                     path: recorded.path.clone(),
                     records: r.records.len(),
                     sha256: recorded.sha256.clone(),
-                    bytes: recorded.bytes,
+                    // How many bytes of the log the report is of, as
+                    // `build` counts them. A report of the first format
+                    // may be from before that was written, and says
+                    // nothing; one of a later format always says. Taken
+                    // from the report, it was held to itself: with the
+                    // count removed the report was not the one built,
+                    // and was a `report PASS`.
+                    bytes: if recorded.bytes == 0 && report.report_version < LOG_BYTES_SINCE {
+                        0
+                    } else {
+                        r.bytes
+                    },
                     left_out: r.left_out.iter().map(|(n, _)| *n).collect(),
                 },
                 r.records,

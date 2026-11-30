@@ -125,6 +125,17 @@ tagged. `v0.7.1` is the release that carries those six.
   the dnode, and is still the scan's record of it. A dnode in the index
   that was not hex digits ended the run in a panic where it held a
   character of three or four bytes; it is refused as the others are.
+* **`zvolreport verify`: how many bytes of a log a report is of is held
+  to the log.** `verify` builds a report again from its logs and
+  compares every section. The count of bytes each log was read to was
+  taken from the report under check, and so was held to itself: a
+  report of the current format with the count removed was not the
+  report that was built, and was a `report PASS`. The count is now what
+  the log gives, as `build` counts it, and such a report fails with
+  `logs[0]` named (exit 4). Nothing it said of evidence or outputs
+  could be changed that way: without the count the log is hashed whole,
+  which is the stricter check. A report of format 1 may be from before
+  the count was written, and is of the whole log as before.
 
 ### Added
 
