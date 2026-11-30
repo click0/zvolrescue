@@ -9,11 +9,13 @@
 //! volume's data object. [`lineage`] tells whether one transaction group
 //! was made from another. [`zeropoint`] recovers a member's vdev base from
 //! surviving uberblocks when its labels are gone. [`fixture`] builds
-//! synthetic members for tests.
+//! synthetic members for tests, and [`damaged`] builds them with damage
+//! under their checksums, for the fuzz target `pool`.
 
 pub mod bind;
 pub mod carve;
 pub mod crypt;
+pub mod damaged;
 pub mod dmu;
 pub mod dsl;
 pub mod fixture;

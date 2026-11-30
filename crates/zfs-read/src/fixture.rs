@@ -23,6 +23,90 @@ use zfs_ondisk::uberblock::{MAGIC, MAX_UBERBLOCK_SHIFT, UBERBLOCK_SHIFT};
 use zfs_ondisk::zap::encode::micro;
 use zfs_ondisk::Endian;
 
+/// What a fixture is about to store, as the closure given to
+/// [`mutating`] is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Site {
+    /// The n-th block the build stores through an [`Alloc`] — data,
+    /// a dnode block, an indirect block, an object set — as it goes to
+    /// the members, before its checksum is taken for the pointer.
+    Block(u32),
+    /// The n-th gang header, before it is sealed.
+    Gang(u32),
+    /// The packed configuration of member `i`'s labels, before they
+    /// are sealed.
+    Config(u32),
+    /// Uberblock slot `n` of a member's rings, before it is sealed.
+    Uberblock(u32),
+}
+
+/// What [`mutating`] is given: shown a thing about to be stored, it may
+/// change its bytes.
+type Change = Box<dyn FnMut(Site, &mut [u8])>;
+
+/// The closure [`mutating`] runs a build under, and how many blocks and
+/// gang headers it has been shown.
+struct Mutator {
+    change: Change,
+    blocks: u32,
+    gangs: u32,
+}
+
+thread_local! {
+    static MUTATOR: std::cell::RefCell<Option<Mutator>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `build` with everything it stores shown to `change` first, which
+/// may alter the bytes but not their number: each block before its
+/// checksum goes into the pointer to it, each label configuration and
+/// uberblock before it is sealed. What `change` alters is therefore
+/// damage *under* a checksum that passes — a pool whose metadata is
+/// wrong and says it is right, which is what a reader's parsers have to
+/// survive and what no flipped byte of a finished image reaches, since
+/// the checksum refuses it first. The fuzz target `pool` builds its
+/// pools this way. Outside a call of this nothing changes: a fixture
+/// built without it is byte for byte what it was.
+pub fn mutating<R>(change: impl FnMut(Site, &mut [u8]) + 'static, build: impl FnOnce() -> R) -> R {
+    MUTATOR.with(|m| {
+        *m.borrow_mut() = Some(Mutator {
+            change: Box::new(change),
+            blocks: 0,
+            gangs: 0,
+        })
+    });
+    // Dropped on unwind too, so a build that panics under one closure
+    // does not leave it for the next build of the thread.
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            MUTATOR.with(|m| *m.borrow_mut() = None);
+        }
+    }
+    let _clear = Clear;
+    build()
+}
+
+/// Show `bytes` to the closure of [`mutating`], if a build runs under one.
+fn shown(site: impl FnOnce(&mut Mutator) -> Site, bytes: &mut [u8]) {
+    MUTATOR.with(|m| {
+        if let Some(m) = m.borrow_mut().as_mut() {
+            let site = site(m);
+            (m.change)(site, bytes);
+        }
+    });
+}
+
+/// [`shown`] for the next block of the build.
+fn shown_block(bytes: &mut [u8]) {
+    shown(
+        |m| {
+            m.blocks += 1;
+            Site::Block(m.blocks - 1)
+        },
+        bytes,
+    );
+}
+
 /// A leaf member of the fixture pool.
 #[derive(Debug, Clone)]
 pub struct Member {
@@ -247,8 +331,9 @@ impl Pool {
     /// leaving everything else untouched.
     pub fn write_labels(&self, i: usize, img: &mut [u8]) {
         let size = img.len() as u64;
-        let packed = pack(&self.config(i));
+        let mut packed = pack(&self.config(i));
         assert!(packed.len() + 40 <= VDEV_PHYS_SIZE as usize);
+        shown(|_| Site::Config(i as u32), &mut packed);
         let shift = (self.ashift).clamp(UBERBLOCK_SHIFT, MAX_UBERBLOCK_SHIFT);
         let slot = 1usize << shift;
         for label_off in label_offsets(size).expect("fixture large enough") {
@@ -285,6 +370,7 @@ impl Pool {
                     None => w(ub, 40 + 80, *txg), // rootbp logical birth only
                 }
                 w(ub, 40 + 128, 5000); // software version
+                shown(|_| Site::Uberblock(n as u32), ub);
                 seal_label(ub, ring_off);
             }
         }
@@ -754,6 +840,7 @@ impl Alloc {
                 let lsize = if comp == 2 { size as u64 } else { lsize };
                 let mut padded = data.to_vec();
                 padded.resize(size, 0);
+                shown_block(&mut padded);
                 let offset = self.next;
                 self.next += size as u64;
                 for m in self.mine(members).iter_mut() {
@@ -784,6 +871,7 @@ impl Alloc {
                 let lsize = if comp == 2 { psize as u64 } else { lsize };
                 let mut padded = data.to_vec();
                 padded.resize(size, 0);
+                shown_block(&mut padded);
                 let offset = self.next;
                 let members = self.mine(members);
                 let m = zfs_ondisk::raidz::map(
@@ -908,6 +996,13 @@ impl Alloc {
         for (i, c) in children.iter().enumerate() {
             header[i * blkptr::SIZE..(i + 1) * blkptr::SIZE].copy_from_slice(c);
         }
+        shown(
+            |m| {
+                m.gangs += 1;
+                Site::Gang(m.gangs - 1)
+            },
+            &mut header,
+        );
         zfs_ondisk::checksum::seal_embedded(&mut header, [0, offset, txg, 0]);
         let asize = match self.layout {
             Layout::Mirror => {
