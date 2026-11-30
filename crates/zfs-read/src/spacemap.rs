@@ -117,6 +117,19 @@ pub fn read(reader: &PoolReader<'_>, pool: &PoolAssembly, mos: &DnodeArray<'_, '
             ));
             continue;
         };
+        // A metaslab is 2^`metaslab_shift` bytes of a vdev whose sectors
+        // are 2^`ashift`: a configuration that names a shift no 64-bit
+        // offset has room for says nothing about where anything is.
+        // Shifted by it, an offset was a panic where overflow is checked
+        // and, where it is not, shifted by that amount modulo 64: the
+        // metaslabs of such a vdev were laid over each other and its
+        // space answered for all the same.
+        if shift >= 64 || ashift >= 64 {
+            out.skipped.push(format!(
+                "vdev {id}: the configuration says its metaslabs are 2^{shift} bytes of 2^{ashift}-byte sectors"
+            ));
+            continue;
+        }
         // The array object is allocated in blocks and can be longer
         // than the vdev has metaslabs; only the first `asize >> shift`
         // entries are metaslabs at all.
@@ -141,7 +154,11 @@ pub fn read(reader: &PoolReader<'_>, pool: &PoolAssembly, mos: &DnodeArray<'_, '
             None => &objects[..],
         };
         for (i, obj) in objects.iter().enumerate() {
-            let base = (i as u64) << shift;
+            // A metaslab that would begin past the end of the address
+            // space is not one: the array is longer than the vdev.
+            let Some(base) = (i as u64).checked_mul(1u64 << shift) else {
+                break;
+            };
             if *obj == 0 {
                 // A metaslab that has never been written has no space
                 // map and no allocated space: nothing to read, and
@@ -209,4 +226,54 @@ fn read_one(
     let want = phys.length.min(obj.logical_size()) as usize;
     let raw = obj.read_range(0, want)?;
     Ok((phys, entries(&raw, ashift, dnode.endian)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsl::open_mos;
+    use crate::fixture::{build_sample_mos, Alloc, Pool};
+    use crate::pool::assemble;
+    use crate::vdev::scan_device;
+    use zfs_ondisk::label::LABEL_SIZE;
+    use zvolrescue_io::{BlockSource, MemSource};
+
+    /// A configuration whose `metaslab_shift` or `ashift` no 64-bit
+    /// offset has room for — a label damaged under its checksum, which
+    /// is how the fuzz target `pool` came to it — is said to be one,
+    /// and the vdev is passed over. An offset shifted by it was a panic
+    /// where overflow is checked, and where it is not, a shift by that
+    /// amount modulo 64.
+    #[test]
+    fn a_shift_no_offset_has_room_for_is_said_and_passed_over() {
+        const SIZE: u64 = 64 * LABEL_SIZE;
+        let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+        let mut members = vec![vec![0u8; SIZE as usize]];
+        build_sample_mos(&mut pool, &mut members, &mut Alloc::new(0x20_0000));
+        pool.write_labels(0, &mut members[0]);
+        let sources: Vec<MemSource> = members.into_iter().map(MemSource::new).collect();
+        let scans: Vec<_> = sources.iter().map(|s| scan_device(s).ok()).collect();
+        let ub = scans[0].as_ref().unwrap().labels[0]
+            .best()
+            .unwrap()
+            .ub
+            .clone();
+        let mut assembly = assemble(&scans).into_iter().next().unwrap();
+        let reader = PoolReader::new(&assembly, vec![Some(&sources[0] as &dyn BlockSource)]);
+        let mos = open_mos(&reader, &ub).unwrap();
+        for (shift, ashift) in [(64, 12), (u64::MAX, 12), (29, 64), (29, 1 << 32)] {
+            assembly.tops[0].tree.metaslab_shift = Some(shift);
+            assembly.tops[0].tree.ashift = Some(ashift);
+            let space = read(&reader, &assembly, &mos);
+            assert!(space.vdevs.is_empty(), "{shift} {ashift}");
+            assert!(
+                space
+                    .skipped
+                    .iter()
+                    .any(|s| s.contains(&format!("2^{shift} bytes"))),
+                "{:?}",
+                space.skipped
+            );
+        }
+    }
 }

@@ -61,6 +61,53 @@ tagged. `v0.7.1` is the release that carries those six.
   one a carve found. The damage matrix met it carving the golden image
   with every uberblock ring gone: three volumes of eight, those with
   salted checksums.
+* **A pointer damaged under its block's checksum is read where it
+  points, or refused — not somewhere else.** Found by the new fuzz
+  target `pool`, which damages a fixture pool's metadata before the
+  checksums over it are taken, so that the reader meets metadata that is
+  wrong and says it is right. Four places did arithmetic on what such
+  metadata says without a check; a release build does not check overflow
+  either, so none of them was a panic there — each was a wrong answer:
+  * A dnode whose tree is taller than a block id has bits for — 24
+    levels of 8 pointers, say — had the id shifted by 64 or more to
+    index its upper levels, which a processor does modulo 64: another
+    child was followed, and another block's bytes were given as the
+    block asked for. A level no bit of the id reaches now holds every
+    block under its first pointer, as the top level already did.
+  * A block whose address plus the member's base and its front labels
+    is more than a 64-bit offset holds wrapped to an address near the
+    start of the member, and was read from its labels or its boot area;
+    under `checksum=off`, or in a salvage, with no word that it was not
+    the block. It is refused as a read past the end of a device is.
+  * On a dRAID, a block in the last group of the address space had the
+    end of its group computed past the largest number there is; the
+    difference wrapped, and a 512-byte block was laid out as a row of
+    22 MB, each member asked for megabytes that were then given as the
+    block. The rows of such a block now lie where no device reaches,
+    and hold the block and no more.
+  * A vdev whose configuration names a `metaslab_shift` or an `ashift`
+    of 64 or more had its metaslabs laid over each other, shifted by
+    that amount modulo 64, and its space answered for all the same:
+    it is said and the vdev passed over. A space-map entry whose offset
+    in bytes does not fit a word is at the end of the address space,
+    where replaying it changes nothing — wrapped, it named a range
+    somewhere low on the vdev as allocated or free.
+* **A block of another length than its object's blocks is refused
+  before it is read.** What a pointer says the block's length is, is
+  what reading it gives, and a data block of any other length than the
+  object's was already an error — after the block had been read and
+  decompressed. A pointer to the MOS object directory damaged to say
+  30 MiB had its 4 KiB read from a member and filled out to 30 MiB of
+  zeros at every reading of the object, to be refused each time; the
+  member is no longer asked.
+* **A read of no bytes from a raidz is no bytes.** Its map has no
+  columns, parity included, and the data columns "after the parity"
+  were a slice from 1 to 0: a panic in every build. No program asks for
+  such a read — a block pointer's size is never zero — but a layout
+  given in `--hints` and the reader behind it are a library others
+  call. Found by the new fuzz target `text`. The same of a dRAID's
+  allocation of no bytes, which was one less than zero rows, and of the
+  object after the last object number there is, which was object 0.
 
 ### Added
 

@@ -123,12 +123,23 @@ impl<'r, 'a> ObjectReader<'r, 'a> {
                 return Ok(None);
             }
             let block = self.indirect(&bp, level)?;
+            // A level so far up that a block id has no bits for it holds
+            // every block under its first pointer, as the top level does
+            // above. Shifted by 64 or more, the id was a panic where
+            // overflow is checked; where it is not, it was shifted by
+            // that amount modulo 64 and named another child — a damaged
+            // dnode of a tall tree gave another block's bytes as this
+            // one's. The same of a mask wider than a word.
             let shift = epbs * (level - 1);
-            let index = ((blkid >> shift) & ((1u64 << epbs) - 1)) as usize;
-            let at = index * blkptr::SIZE;
-            let child = block.get(at..at + blkptr::SIZE).ok_or_else(|| {
-                ReadError::Io(format!("indirect block too small for index {index}"))
-            })?;
+            let mask = 1u64.checked_shl(epbs).map_or(u64::MAX, |n| n - 1);
+            let index = blkid.checked_shr(shift).unwrap_or(0) & mask;
+            let child = usize::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_mul(blkptr::SIZE))
+                .and_then(|at| block.get(at..at.checked_add(blkptr::SIZE)?))
+                .ok_or_else(|| {
+                    ReadError::Io(format!("indirect block too small for index {index}"))
+                })?;
             bp = BlkPtr::parse(child, bp.endian)?;
             trace!(
                 "dmu",
@@ -174,14 +185,25 @@ impl<'r, 'a> ObjectReader<'r, 'a> {
         match self.locate(blkid)? {
             None => Ok((vec![0; size], self.endian, false)),
             Some(bp) => {
+                let other_size = |len: u64| {
+                    ReadError::Io(format!(
+                        "block {blkid} is {len} bytes, and the object's blocks are {size}"
+                    ))
+                };
+                // What the pointer says the block's length is, is what
+                // reading it gives: a pointer of another length is
+                // refused here, before a member is asked for anything.
+                // Read first, a pointer damaged to say 30 MiB had its
+                // 4 KiB read, filled out to 30 MiB of zeros, and then
+                // refused — at every reading of the object.
+                if bp.lsize != size as u64 {
+                    return Err(other_size(bp.lsize));
+                }
                 let block = self.reader.read_block(&bp, false)?;
                 let unverified = block.unverified();
                 let data = block.data;
                 if data.len() != size {
-                    return Err(ReadError::Io(format!(
-                        "block {blkid} is {} bytes, and the object's blocks are {size}",
-                        data.len()
-                    )));
+                    return Err(other_size(data.len() as u64));
                 }
                 Ok((data, bp.endian, unverified))
             }
@@ -445,9 +467,14 @@ impl<'r, 'a> DnodeArray<'r, 'a> {
     /// way to walk an array that has large dnodes in it.
     ///
     /// A slot that cannot be read at all advances by one, so a walk
-    /// gets past it instead of stopping.
+    /// gets past it instead of stopping. The last object number there
+    /// is has none after it and is its own answer: one more was a panic
+    /// where overflow is checked, and object 0 again where it is not —
+    /// a walk that began over.
     pub fn next_object(&self, objnum: u64) -> u64 {
-        objnum + 1 + self.get(objnum).map_or(0, |d| u64::from(d.extra_slots))
+        objnum
+            .saturating_add(1)
+            .saturating_add(self.get(objnum).map_or(0, |d| u64::from(d.extra_slots)))
     }
 
     /// An [`ObjectReader`] for object `objnum`.
@@ -691,6 +718,53 @@ mod tests {
         assert_eq!(obj.data_blocks(), Some(0));
     }
 
+    /// A dnode whose tree is taller than a block id has bits for: the
+    /// levels no bit reaches hold every block under their first pointer.
+    /// The id shifted by 64 or more was a panic where overflow is
+    /// checked and, where it is not, the id shifted by that amount
+    /// modulo 64 — the pointer of another block. Found by the fuzz
+    /// target `pool`.
+    #[test]
+    fn a_level_no_block_id_reaches_is_its_first_pointer() {
+        // 24 levels of 8 pointers each: level 23's index is the id
+        // shifted by 66.
+        let (sources, assembly, dnode) = build(|a, m| object(a, m, 24, &[0, 5]));
+        let dyns = dyn_sources(&sources);
+        let reader = PoolReader::new(&assembly, dyns);
+        let obj = ObjectReader::new(&reader, dnode, Endian::Little);
+        assert_eq!(obj.read_blkid(5).unwrap(), pattern(5, 4096));
+        assert_eq!(obj.read_blkid(0).unwrap(), pattern(0, 4096));
+        // Block 6 is a hole of the same indirect block, and block 4 << 3
+        // is under a pointer that is not there: zeros, not block 5's
+        // bytes by another path.
+        assert_eq!(obj.read_blkid(6).unwrap(), vec![0u8; 4096]);
+        assert!(obj.locate(5 << 3).unwrap().is_none());
+        // And a pointer width no word holds is no panic either.
+        let (sources, assembly, mut dnode) = build(|a, m| object(a, m, 2, &[0, 1]));
+        let dyns = dyn_sources(&sources);
+        let reader = PoolReader::new(&assembly, dyns);
+        dnode.indblkshift = 255;
+        dnode.nlevels = 255;
+        let obj = ObjectReader::new(&reader, dnode, Endian::Little);
+        for blkid in [0, 1, u64::MAX] {
+            let _ = obj.locate(blkid);
+        }
+    }
+
+    /// The object after the last number there is, is that number: a
+    /// walk ends there, and does not begin again at object 0. Found by
+    /// the fuzz target `objects`.
+    #[test]
+    fn nothing_comes_after_the_last_object_number() {
+        let (sources, assembly, dnode) = build(|a, m| object(a, m, 2, &[0, 1]));
+        let dyns = dyn_sources(&sources);
+        let reader = PoolReader::new(&assembly, dyns);
+        let array = DnodeArray::new(&reader, dnode, Endian::Little);
+        assert_eq!(array.next_object(u64::MAX), u64::MAX);
+        assert_eq!(array.next_object(u64::MAX - 1), u64::MAX);
+        assert_eq!(array.next_object(0), 1);
+    }
+
     /// A data block of another size than the object's is no block of it:
     /// padded with zeros or cut to fit, it was read as whole.
     #[test]
@@ -710,6 +784,10 @@ mod tests {
                 "{e}"
             );
         }
+        // And it is refused by what its pointer says, before a member
+        // is asked for it: each of the two refusals asked for the
+        // indirect block above it, and neither for the block.
+        assert_eq!(reader.reads_of(0) + reader.reads_of(1), 2);
     }
 
     #[test]

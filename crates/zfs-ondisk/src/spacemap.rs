@@ -108,9 +108,17 @@ const SM2_PREFIX: u64 = 3;
 /// entry never straddles a block boundary — the last word of a block is
 /// padded with a debug entry instead — so a truncated one means the
 /// stream ended, not that the next block continues it.
+///
+/// An offset or a run that no 64-bit address holds once it is in bytes
+/// is the largest there is, not the low bits of the product: wrapped,
+/// an entry of a damaged map named a range somewhere low on the vdev,
+/// and replaying it called that range allocated or free. At the end of
+/// the address space it is over nothing that is asked about.
 pub fn decode(words: &[u64], at: usize, shift: u32) -> Option<(Step, usize)> {
     let w = *words.get(at)?;
-    let unit = 1u64 << shift;
+    // A unit of 2^64 bytes or more is no vdev's: nothing is decoded in
+    // it. (`1 << shift` was a panic there where overflow is checked.)
+    let unit = 1u64.checked_shl(shift)?;
     match w >> 62 {
         SM_DEBUG_PREFIX => Some((
             Step::Debug(Debug {
@@ -132,8 +140,8 @@ pub fn decode(words: &[u64], at: usize, shift: u32) -> Option<(Step, usize)> {
             Some((
                 Step::Entry(Entry {
                     kind,
-                    offset: offset.wrapping_mul(unit),
-                    run: run.wrapping_mul(unit),
+                    offset: offset.saturating_mul(unit),
+                    run: run.saturating_mul(unit),
                     vdev: Some(vdev),
                 }),
                 2,
@@ -152,8 +160,8 @@ pub fn decode(words: &[u64], at: usize, shift: u32) -> Option<(Step, usize)> {
             Some((
                 Step::Entry(Entry {
                     kind,
-                    offset: offset.wrapping_mul(unit),
-                    run: run.wrapping_mul(unit),
+                    offset: offset.saturating_mul(unit),
+                    run: run.saturating_mul(unit),
                     vdev: None,
                 }),
                 1,
@@ -237,6 +245,12 @@ impl Ranges {
             return;
         }
         let (mut lo, mut hi) = (start, start.saturating_add(len));
+        // A range that begins where the address space ends holds
+        // nothing: kept, it was a range with no bytes in a set of
+        // ranges that all have some.
+        if lo == hi {
+            return;
+        }
         // One that begins at or before `lo` and reaches it.
         if let Some((&a, &b)) = self.0.range(..=lo).next_back() {
             if b >= lo {
@@ -305,6 +319,37 @@ impl Ranges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the fuzz target `pool` found through a label whose
+    /// `ashift` no vdev has: a unit of 2^64 bytes was `1 << 64`, a panic
+    /// where overflow is checked. Nothing is decoded in such a unit. And
+    /// an entry whose offset in bytes does not fit a word is at the end
+    /// of the address space, where replaying it changes nothing —
+    /// wrapped, it was a range low on the vdev.
+    #[test]
+    fn a_unit_or_an_offset_no_address_holds() {
+        let words = [(5u64 << 16) | 3, (SM2_PREFIX << 62) | (7 << 24), 1u64 << 62];
+        for shift in [64, 65, 200, u32::MAX] {
+            assert_eq!(decode(&words, 0, shift), None, "shift {shift}");
+            assert!(entries(&bytes(&words), shift, Endian::Little).is_empty());
+        }
+        // Offset 2^62 units of 512 bytes: 2^71 bytes.
+        let (step, n) = decode(&words, 1, 9).unwrap();
+        let Step::Entry(e) = step else {
+            panic!("{step:?}")
+        };
+        assert_eq!((n, e.offset, e.run), (2, u64::MAX, 8 * 512));
+        let mut set = Ranges::new();
+        set.add(4096, 4096);
+        set.replay(&[e], 1 << 30);
+        assert_eq!(set.to_vec(), vec![(4096, 8192)]);
+        // A range that would begin at the very end holds no byte, and
+        // is not kept as one that does.
+        set.add(u64::MAX, 512);
+        assert_eq!((set.len(), set.bytes()), (1, 4096));
+        set.add(u64::MAX - 1, 512);
+        assert_eq!(set.to_vec(), vec![(4096, 8192), (u64::MAX - 1, u64::MAX)]);
+    }
 
     /// Build a one-word entry the way OpenZFS encodes one.
     fn one_word(kind: MapType, offset: u64, run: u64) -> u64 {

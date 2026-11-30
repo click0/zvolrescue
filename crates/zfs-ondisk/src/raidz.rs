@@ -42,14 +42,17 @@ pub struct Map {
 }
 
 impl Map {
-    /// Data columns in order.
+    /// Data columns in order. A block of no bytes has none — and no
+    /// parity: its map has no columns at all, and the columns "after
+    /// the parity" of that were a slice from 1 to 0, a panic in every
+    /// build.
     pub fn data(&self) -> &[Column] {
-        &self.cols[self.nparity..self.acols]
+        self.cols.get(self.nparity..self.acols).unwrap_or(&[])
     }
 
     /// Parity columns in order (P, Q, R).
     pub fn parity(&self) -> &[Column] {
-        &self.cols[..self.nparity]
+        self.cols.get(..self.nparity).unwrap_or(&[])
     }
 }
 
@@ -381,6 +384,19 @@ fn invert_rows(a: &[Vec<u8>], k: usize) -> Option<(Vec<usize>, Vec<Vec<u8>>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block of no bytes lies on no column. Asked for its data
+    /// columns, its map — which has none, parity included — was sliced
+    /// from 1 to 0: a panic. Found by the fuzz target `text`, through a
+    /// layout given by hand and a read of nothing.
+    #[test]
+    fn a_block_of_no_bytes_has_no_columns() {
+        for (dcols, nparity) in [(3, 1), (4, 2), (9, 3)] {
+            let m = map(0x10000, 0, 12, dcols, nparity);
+            assert!(m.data().is_empty() && m.parity().is_empty(), "{m:?}");
+            assert_eq!(m.asize, 0);
+        }
+    }
 
     #[test]
     fn gf_basics() {

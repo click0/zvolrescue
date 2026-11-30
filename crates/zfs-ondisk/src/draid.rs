@@ -452,8 +452,14 @@ impl Config {
 
     /// `vdev_draid_asize`: bytes allocated for `psize` bytes of data.
     pub fn asize(&self, psize: u64, ashift: u32) -> u64 {
+        // No bytes take no rows: one less than nothing was a panic
+        // where overflow is checked, and 2^64 - 1 where it is not.
+        if psize == 0 {
+            return 0;
+        }
         let rows = (psize - 1) / (self.ndata << ashift) + 1;
-        (rows * self.groupwidth) << ashift
+        rows.saturating_mul(self.groupwidth)
+            .saturating_mul(1 << ashift)
     }
 
     /// `vdev_draid_asize_to_psize`.
@@ -473,7 +479,10 @@ impl Config {
         let row = perm * ((self.groupwidth * self.ngroups) / self.ndisks)
             + ((group % self.ngroups) * self.groupwidth) / self.ndisks;
         (
-            (rowheight_sectors * row + b_offset / self.groupwidth) << ashift,
+            rowheight_sectors
+                .saturating_mul(row)
+                .saturating_add(b_offset / self.groupwidth)
+                .saturating_mul(1 << ashift),
             perm,
             groupstart,
         )
@@ -497,7 +506,7 @@ impl Config {
         for i in 0..self.groupwidth {
             let c = (groupstart + i) % self.ndisks;
             if i == wrap {
-                physical += ROWHEIGHT;
+                physical = physical.saturating_add(ROWHEIGHT);
             }
             let size = if q == 0 && i >= bc {
                 0
@@ -530,16 +539,24 @@ impl Config {
     /// (a multiple of `1 << ashift`) at top-level offset `offset`; a block
     /// that crosses a group boundary continues in the next group.
     pub fn map(&self, offset: u64, psize: u64, ashift: u32) -> Vec<Map> {
+        // An offset in the last group of the address space — from a
+        // pointer damaged under the checksum of its block; no vdev is
+        // that long — has the end of its group, and of its own rows,
+        // past the largest number there is. They are held there: the
+        // rows then lie where no device reaches and the read says so.
+        // Multiplied and added without a check, this was a panic where
+        // overflow is checked and, where it is not, a second row at an
+        // address near the start of the vdev, read as part of the block.
         let mut io_size = psize;
         let group = offset / self.groupsz;
-        let next_group = (group + 1) * self.groupsz;
-        if offset + self.asize(psize, ashift) > next_group {
+        let next_group = (group + 1).saturating_mul(self.groupsz);
+        if offset.saturating_add(self.asize(psize, ashift)) > next_group {
             io_size = self.asize_to_psize(next_group - offset);
         }
         let mut rows = vec![self.row(offset, io_size, ashift)];
         if io_size < psize {
             rows.push(self.row(
-                offset + self.asize(io_size, ashift),
+                offset.saturating_add(self.asize(io_size, ashift)),
                 psize - io_size,
                 ashift,
             ));
@@ -571,6 +588,56 @@ pub fn spare_id_from_name(name: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block at the very end of the address space, as a pointer
+    /// damaged under its block's checksum names one: its rows are where
+    /// no device reaches, and none of them is at an address a vdev has.
+    /// The end of the group was `(group + 1) * groupsz`, which wrapped.
+    /// And a block of no bytes takes no room. Found by the fuzz target
+    /// `text`.
+    #[test]
+    fn a_block_at_the_end_of_the_address_space_is_laid_out_there() {
+        for (ndata, nparity, nspares, children, ngroups) in [
+            (2, 1, 1, 4, 1),
+            (4, 1, 1, 6, 1),
+            (8, 2, 1, 11, 1),
+            (4, 2, 2, 11, 3),
+        ] {
+            let cfg = Config::new(ndata, nparity, nspares, children, ngroups).unwrap();
+            assert_eq!(cfg.asize(0, 9), 0);
+            assert!(cfg.asize(u64::MAX, 12) >= u64::MAX - (1 << 20));
+            for ashift in [9, 12] {
+                let unit = 1u64 << ashift;
+                for back in [1, 2, 64, 4096, 1 << 15] {
+                    // Where an allocation of the vdev begins: on a row
+                    // of its group.
+                    let row = cfg.groupwidth * unit;
+                    let offset = (u64::MAX / row - back) * row;
+                    for psize in [unit, 16 * unit, 1 << 20] {
+                        let rows = cfg.map(offset, psize, ashift);
+                        assert!((1..=2).contains(&rows.len()));
+                        // The rows hold the block and no more: a row
+                        // sized by a difference that wrapped asked each
+                        // member for exabytes.
+                        assert_eq!(
+                            rows.iter()
+                                .flat_map(|r| r.data())
+                                .map(|c| c.size)
+                                .sum::<u64>(),
+                            psize,
+                            "draid{nparity}:{ndata}d:{children}c at {offset:#x}+{psize}"
+                        );
+                        for c in rows.iter().flat_map(|r| &r.cols) {
+                            assert!(
+                                c.offset > 1 << 50,
+                                "draid{nparity}:{ndata}d:{children}c at {offset:#x}+{psize}: {c:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_shipped_map_regenerates_with_its_checksum() {

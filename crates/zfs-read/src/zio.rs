@@ -875,6 +875,20 @@ impl<'a> PoolReader<'a> {
         self.medium_stop.borrow().clone()
     }
 
+    /// Where vdev-relative `offset` lies on device `index`: past the
+    /// device's base and the labels at its front. An address no 64-bit
+    /// offset holds is on no device, and is refused the way a read past
+    /// the end of one is. Summed without a check it was a panic where
+    /// overflow is checked and, where it is not, an address near the
+    /// start of the member: a pointer of a damaged tree was answered
+    /// with bytes of the member's labels or its boot area.
+    fn address(&self, index: usize, offset: u64) -> Result<u64, ReadError> {
+        let base = self.bases.get(index).copied().unwrap_or(0);
+        base.checked_add(LABEL_START_SIZE)
+            .and_then(|at| at.checked_add(offset))
+            .ok_or_else(|| self.io_error(std::io::ErrorKind::UnexpectedEof.into()))
+    }
+
     /// Read `size` bytes at vdev-relative `offset` from a leaf device.
     fn read_leaf(
         &self,
@@ -889,14 +903,13 @@ impl<'a> PoolReader<'a> {
             .copied()
             .flatten()
             .ok_or(ReadError::NoMember)?;
-        let base = self.bases.get(index).copied().unwrap_or(0);
         if let Some(n) = self.reads.borrow_mut().get_mut(index) {
             *n += 1;
         }
         if let Some(stop) = self.medium_stop() {
             return Err(stop);
         }
-        let at = base + LABEL_START_SIZE + offset;
+        let at = self.address(index, offset)?;
         if let Some(hit) = self.cache.borrow().get(index, at, size) {
             return Ok(hit);
         }
@@ -922,8 +935,7 @@ impl<'a> PoolReader<'a> {
             .copied()
             .flatten()
             .ok_or(ReadError::NoMember)?;
-        let base = self.bases.get(index).copied().unwrap_or(0);
-        let at = base + LABEL_START_SIZE + offset;
+        let at = self.address(index, offset)?;
         let cached = self.cache.borrow().get(index, at, size);
         if cached.is_none() && dev.kind() == zvolrescue_io::medium::Kind::Device {
             // A device was asked for this block once already, by the read
@@ -2378,6 +2390,48 @@ mod tests {
         assert_eq!(block.attempts[0].result, Ok(Verify::Mismatch));
         assert_eq!(block.attempts[0].device, Some(0));
         assert_eq!(block.attempts[1].device, Some(1));
+    }
+
+    /// An address past what a 64-bit offset holds is on no device. The
+    /// sum of a member's base, its front labels and the offset was a
+    /// panic where overflow is checked; where it is not it wrapped, and
+    /// the block was "read" from the first megabytes of the member — its
+    /// labels, its boot area — with no word that it was not there. Found
+    /// by the fuzz target `pool`, through a pointer damaged under the
+    /// checksum of the block it is in.
+    #[test]
+    fn an_offset_past_any_device_is_not_read_from_its_front() {
+        let pool = Pool::mirror("tank", 0x77, 12).txgs(&[(100, 1)]);
+        let (sources, assembly) = reader_over(vec![
+            Some(pool.member_image(0, SIZE)),
+            Some(pool.member_image(1, SIZE)),
+        ]);
+        let reader = PoolReader::new(&assembly, as_dyn(&sources));
+        for offset in [
+            u64::MAX,
+            u64::MAX - 4095,
+            u64::MAX - LABEL_START_SIZE,
+            u64::MAX - LABEL_START_SIZE + 512,
+        ] {
+            let dva = Dva {
+                vdev: 0,
+                offset,
+                asize: 4096,
+                gang: false,
+            };
+            assert!(reader.read_dva(&dva, 4096).is_err(), "{offset:#x}");
+            assert!(reader.salvage_dva(&dva, 4096).is_err(), "{offset:#x}");
+        }
+        // And with a member that begins somewhere into what was opened.
+        let reader =
+            PoolReader::new(&assembly, as_dyn(&sources)).with_base_offsets(&[u64::MAX - 8192, 0]);
+        let dva = Dva {
+            vdev: 0,
+            offset: 0x10000,
+            asize: 4096,
+            gang: false,
+        };
+        let _ = reader.read_dva(&dva, 4096);
     }
 
     /// A block whose pointer names no checksum (`checksum=off`) is read,
