@@ -137,7 +137,7 @@ fn recover_with(
 }
 
 fn print_text(out: &TimelineOut, w: &mut dyn Write) -> std::io::Result<()> {
-    use zvol_common::text::shown;
+    use zvol_common::text::{line, shown};
     // `txgs` is every TXG whose uberblock verified; the readable ones are
     // those whose MOS could also be walked.
     if out.txgs.is_empty() {
@@ -213,10 +213,10 @@ fn print_text(out: &TimelineOut, w: &mut dyn Write) -> std::io::Result<()> {
             e.time.as_deref().unwrap_or("—"),
             e.event,
             shown(e.object.as_deref().unwrap_or("—")),
-            shown(&details(e))
+            line(&details(e))
         )?;
         if let Some(cmd) = &e.recover_with {
-            writeln!(w, "{:<12} {:<22} {:<18} -> {}", "", "", "", shown(cmd))?;
+            writeln!(w, "{:<12} {:<22} {:<18} -> {}", "", "", "", line(cmd))?;
         }
     }
     if out.properties_not_shown > 0 && !out.quiet {

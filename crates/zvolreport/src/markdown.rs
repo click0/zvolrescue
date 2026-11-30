@@ -22,13 +22,18 @@ use crate::model::Report;
 /// one — and a space at either end, which a table cell drops: `tank/vm`
 /// and `tank/vm ` rendered alike, and a name with an override in it read
 /// backwards.
+///
+/// And a backslash that would read as the start of such a code is shown
+/// as its own, `\u{5c}`: a name of the six characters `\u{1b}` and a
+/// name that is the one character ESC were shown alike
+/// (`zvol_common::text::shown`).
 fn visible(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let lead = s.len() - s.trim_start_matches(' ').len();
     let tail = s.len() - s.trim_end_matches(' ').len();
     for (i, c) in s.char_indices() {
         let edge = c == ' ' && (i < lead || i >= s.len() - tail);
-        if edge || c.is_control() || unseen(c) {
+        if edge || c.is_control() || unseen(c) || s[i..].starts_with("\\u{") {
             let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
         } else {
             out.push(c);
@@ -289,6 +294,11 @@ mod tests {
         assert_eq!(visible("тека/том"), "тека/том");
         assert_eq!(visible("   "), "\\u{20}\\u{20}\\u{20}");
         assert_eq!(cell(" a"), "\\\\u{20}a");
+        // A name with a code written out in it is not the name with the
+        // character: the two were one row.
+        assert_eq!(visible("a\u{1b}b"), "a\\u{1b}b");
+        assert_eq!(visible("a\\u{1b}b"), "a\\u{5c}u{1b}b");
+        assert_eq!(visible("C:\\Users"), "C:\\Users");
     }
 
     /// Nothing the pool or a log says can make Markdown of its own.

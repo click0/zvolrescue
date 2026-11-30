@@ -1323,6 +1323,28 @@ fn a_name_of_codes_is_printed_as_text() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    // The other name of the same file has a code written out in it,
+    // the six characters: listed, it is not the name with the newline.
+    // The JSON has the name itself.
+    let listed = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(listed.contains("hello\\u{5c}u{a}.txt"), "{listed}");
+    assert!(
+        !listed.lines().any(|l| l.ends_with("hello\\u{a}.txt")),
+        "{listed}"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_zvolfiles"))
+        .args(["-f", "json", "list", "tank/fs", &m[0], &m[1]])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let written = std::str::from_utf8(zfs_read::fixture::ZPL_NAME_OF_A_CODE_WRITTEN).unwrap();
+    assert_eq!(written, "hello\\u{a}.txt");
+    assert!(
+        v.to_string()
+            .contains(&serde_json::json!(written).to_string()),
+        "{v}"
+    );
 
     // The name given twice is written once, and said: with the name.
     let tree = dir.join("out");

@@ -828,8 +828,10 @@ pub fn run(g: &Global, opts: &Options) -> u8 {
         Format::Text => {
             // Every path and reason as text: a name in the report is the
             // pool's, and one with an escape sequence in it erased the
-            // FAIL printed before it (`zvol_common::text`).
-            use zvol_common::text::{shown, shown_path};
+            // FAIL printed before it (`zvol_common::text`). A path is a
+            // name, shown so that it reads back to one; a reason is
+            // prose, and the line shows it.
+            use zvol_common::text::shown_path;
             outln!("{:<9} {:<9} {:<7} FILE", "KIND", "RESULT", "DIGEST");
             if let Some(s) = &out.signature {
                 outln!(
@@ -841,7 +843,7 @@ pub fn run(g: &Global, opts: &Options) -> u8 {
                 );
                 outln!("{:<9} {:<9} {:<7}   key {}", "", "", "", shown_path(&s.key));
                 if let Some(d) = &s.detail {
-                    outln!("{:<9} {:<9} {:<7}   {}", "", "", "", shown(d));
+                    outln!("{:<9} {:<9} {:<7}   {}", "", "", "", d);
                 }
             }
             for c in &out.checked {
@@ -853,7 +855,7 @@ pub fn run(g: &Global, opts: &Options) -> u8 {
                     shown_path(&c.path)
                 );
                 if let Some(d) = &c.detail {
-                    outln!("{:<9} {:<9} {:<7}   {}", "", "", "", shown(d));
+                    outln!("{:<9} {:<9} {:<7}   {}", "", "", "", d);
                 }
                 // Only where there is something to show: a report that
                 // no longer matches its logs has no one value of each,

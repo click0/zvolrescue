@@ -197,15 +197,21 @@ fuzz_target!(|data: &[u8]| {
                 let _ = zfs_read::crypt::KeyMaterial::from_spec(&format!("hex:{hex}"));
             }
         }
-        // A name from a pool, printed: nothing unseen is left in it, and
-        // a name that is all seen is printed as it is.
+        // A name from a pool, printed: nothing unseen is left in it, a
+        // name that is all seen and has no code written out in it is
+        // printed as it is, and the line that carries it shows it no
+        // further. A line is the same shown twice.
         4 => {
             let hidden = |c: char| c.is_control() || zvol_common::text::unseen(c);
             let shown = zvol_common::text::shown(&text);
             assert!(!shown.chars().any(hidden), "{shown:?}");
-            if !text.chars().any(hidden) {
+            if !text.chars().any(hidden) && !text.contains("\\u{") {
                 assert_eq!(shown, text);
             }
+            assert_eq!(zvol_common::text::line(&shown), shown);
+            let line = zvol_common::text::line(&text);
+            assert!(!line.chars().any(hidden), "{line:?}");
+            assert_eq!(zvol_common::text::line(&line), line);
             let _ = zvol_common::text::shown_path(std::path::Path::new(&*text));
             let _ = zvol_common::shell_quote(&text);
         }

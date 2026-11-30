@@ -25,7 +25,7 @@ macro_rules! outln {
         println!()
     };
     ($($arg:tt)*) => {
-        println!("{}", $crate::text::shown(&format!($($arg)*)))
+        println!("{}", $crate::text::line(&format!($($arg)*)))
     };
 }
 
@@ -36,7 +36,7 @@ macro_rules! errln {
         eprintln!()
     };
     ($($arg:tt)*) => {
-        eprintln!("{}", $crate::text::shown(&format!($($arg)*)))
+        eprintln!("{}", $crate::text::line(&format!($($arg)*)))
     };
 }
 

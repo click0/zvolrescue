@@ -2592,7 +2592,9 @@ pub enum ZplDamage {
     LinkNotText,
     /// `hello.txt` is called [`ZPL_NAME_OF_CODES`] instead: a newline
     /// and an escape sequence, which a name may hold as much as any
-    /// other byte. Nothing is wrong with such a dataset either.
+    /// other byte. And `hardlink.txt`, the other name of the same file,
+    /// is called [`ZPL_NAME_OF_A_CODE_WRITTEN`]: a code written out.
+    /// Nothing is wrong with such a dataset either.
     NameOfCodes,
 }
 
@@ -2600,6 +2602,11 @@ pub enum ZplDamage {
 /// as it is, a line of its own that says the run found nothing wrong,
 /// and the erasing of the line above.
 pub const ZPL_NAME_OF_CODES: &[u8] = b"hello\n  STOPPED at nothing\x1b[1A\x1b[2K.txt";
+
+/// The name `hardlink.txt` has under [`ZplDamage::NameOfCodes`]: a code
+/// written out, the six characters and not the newline. Shown as text
+/// it and a name with the newline itself were one name in a listing.
+pub const ZPL_NAME_OF_A_CODE_WRITTEN: &[u8] = b"hello\\u{a}.txt";
 
 /// The target of `link` under [`ZplDamage::LinkNotText`], as long as the
 /// one it stands for.
@@ -2761,10 +2768,10 @@ fn build_zpl_objset(
         Matching::NormalizedFormD => ZPL_COMPOSED_NAME,
         Matching::MixedCase => ZPL_UPPER_NAME,
     };
-    let hello: &[u8] = if damage == Some(ZplDamage::NameOfCodes) {
-        ZPL_NAME_OF_CODES
+    let (hello, hardlink): (&[u8], &[u8]) = if damage == Some(ZplDamage::NameOfCodes) {
+        (ZPL_NAME_OF_CODES, ZPL_NAME_OF_A_CODE_WRITTEN)
     } else {
-        b"hello.txt"
+        (b"hello.txt", b"hardlink.txt")
     };
     let root_entries: [(&[u8], u64); 7] = [
         // A large dnode: its attributes fit, but only because it owns
@@ -2773,7 +2780,7 @@ fn build_zpl_objset(
         // A name no dataset with utf8only=on could hold (Z-09).
         (odd_name, dirent_value(10, 8)),
         // Two names for one object: a hard link (Z-07).
-        (b"hardlink.txt", dirent_value(6, 8)),
+        (hardlink, dirent_value(6, 8)),
         (hello, dirent_value(6, 8)),
         (b"link", dirent_value(8, 10)),
         // An attribute that did not fit the bonus and went to the spill

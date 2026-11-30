@@ -1,6 +1,7 @@
 //! `list`: datasets, volumes and snapshots of a pool at a TXG.
 
 use std::path::PathBuf;
+use zvol_common::text::shown;
 use zvol_common::{errln, outln};
 
 use serde::Serialize;
@@ -312,7 +313,7 @@ fn print_text(out: &ListOut) {
     for d in &out.datasets {
         outln!(
             "{:<width$}  {:<18}  {:<18}  {:>12}  {:<20}  {:>8}  {:>8}  {:>6}  {}",
-            d.name,
+            shown(&d.name),
             d.kind,
             d.guid,
             d.creation_txg,
@@ -333,12 +334,12 @@ fn print_text(out: &ListOut) {
             outln!(
                 "{:<width$}  property: {} = {}{}",
                 "",
-                p.name,
+                shown(&p.name),
                 // A JSON string prints itself with quotes; a property
                 // value is not quoted on the disk or in `zfs get`.
                 p.value
                     .as_str()
-                    .map_or_else(|| p.value.to_string(), str::to_string),
+                    .map_or_else(|| p.value.to_string(), |text| shown(text).into_owned()),
                 p.means
                     .as_ref()
                     .map_or(String::new(), |m| format!(" ({m})"))
@@ -360,7 +361,7 @@ fn print_text(out: &ListOut) {
         for d in &diff.created_since {
             outln!(
                 "  created    {:<width$}  {}  txg {}",
-                d.name,
+                shown(&d.name),
                 d.kind,
                 d.creation_txg
             );
@@ -368,7 +369,7 @@ fn print_text(out: &ListOut) {
         for d in &diff.destroyed_since {
             outln!(
                 "  destroyed  {:<width$}  {}  guid {}  -> zvolrescue dump {} … --txg {}",
-                d.name,
+                shown(&d.name),
                 d.kind,
                 d.guid,
                 d.name,

@@ -4871,6 +4871,60 @@ fn what_the_intent_log_holds_is_said_and_is_not_the_exit_status() {
     );
 }
 
+/// A name shown in a listing reads back to one name. A code written
+/// out in a name — the six characters `\u{1b}` — and the character
+/// itself were shown alike, and the listing had two datasets it did not
+/// tell apart; the backslash that would read as the start of a code is
+/// shown as its own. The JSON has each name itself, as it had.
+#[test]
+fn a_listed_name_reads_back_to_one_name() {
+    let dir = scratch("name-of-a-code");
+    let mut listed = Vec::new();
+    for (i, (name, shown)) in [
+        ("di\u{1b}sk", "tank/vm/di\\u{1b}sk "),
+        ("di\\u{1b}sk", "tank/vm/di\\u{5c}u{1b}sk "),
+        // A backslash that begins no code is a backslash.
+        ("di\\sk", "tank/vm/di\\sk "),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+        let mut members = vec![vec![0u8; SIZE as usize], vec![0u8; SIZE as usize]];
+        let mut a = Alloc::new(0x20_0000);
+        a.volume_name = Some(name);
+        build_sample_mos(&mut pool, &mut members, &mut a);
+        for (i, m) in members.iter_mut().enumerate() {
+            pool.write_labels(i, m);
+        }
+        let sub = dir.join(i.to_string());
+        std::fs::create_dir(&sub).unwrap();
+        let paths = write_members(&sub, &members);
+        let (code, out, err) = run(&["list", &paths[0], &paths[1]]);
+        assert_eq!(code, 0, "{out}\n{err}");
+        let row = out
+            .lines()
+            .find(|l| l.starts_with("tank/vm/di"))
+            .unwrap_or_else(|| panic!("no row of it: {out}"));
+        assert!(row.starts_with(shown), "{name:?}: {row}");
+        listed.push(row.split("  ").next().unwrap().to_string());
+        let (code, out, _) = run(&["-f", "json", "list", &paths[0], &paths[1]]);
+        assert_eq!(code, 0, "{out}");
+        let full = format!("tank/vm/{name}");
+        assert!(
+            json(&out)["datasets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["name"] == full.as_str()),
+            "{out}"
+        );
+    }
+    listed.sort();
+    listed.dedup();
+    assert_eq!(listed.len(), 3, "{listed:?}");
+}
+
 /// A dataset's name is whatever the pool says, and one written by
 /// something other than ZFS may hold an escape sequence or a newline.
 /// `list` and `dump` print it as text — it reached the terminal as it

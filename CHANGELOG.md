@@ -154,6 +154,22 @@ tagged. `v0.7.1` is the release that carries those six.
   fixtures with it: no key, the wrong format, the wrong passphrase and
   the right one are tested on every push, where only the pools a kernel
   made, in the workflow run by hand, held them.
+* **A name in a listing reads back to one name.** In text output a
+  character that is not seen as itself is shown as its code, `\u{1b}`;
+  a name that had such a code written out in it — the six characters,
+  not the escape — was shown the same, and a listing had two datasets,
+  or two files, it did not tell apart. Where names are what is listed
+  — `zvolrescue list` (datasets, and the names and values of their
+  properties), `zvolfiles list`, `zvolcarve list` and `roots`,
+  `zvoltimeline`, the paths of `zvolreport verify`, the cells of the
+  Markdown report — a backslash that would read as the start of a code
+  is shown as its own, `\u{5c}`, and any other backslash as it is. A
+  line is still shown as text once more by the print that carries it,
+  whatever the print site did: that pass leaves backslashes alone, so a
+  name already shown, or a string printed with `{:?}`, comes out as it
+  went in. A message that is not a listing — an error that names a
+  dataset — therefore still shows the two alike; the JSON holds every
+  name itself, as it did.
 
 ### Added
 

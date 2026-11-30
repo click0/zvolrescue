@@ -325,13 +325,13 @@ pub fn run(
                     outln!("       device {},{}", r.major, r.minor);
                 }
                 for x in &f.xattr_errors {
-                    outln!("       xattrs: {}", shown(x));
+                    outln!("       xattrs: {x}");
                 }
                 for c in &f.contents_errors {
-                    outln!("       {}", shown(c));
+                    outln!("       {c}");
                 }
                 if let Some(e) = &f.error {
-                    outln!("       {}", shown(e));
+                    outln!("       {e}");
                 }
             }
         }

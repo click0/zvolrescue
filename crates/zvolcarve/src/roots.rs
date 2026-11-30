@@ -648,7 +648,7 @@ fn print_root(r: &RootOut) {
             );
         }
         if let Some(e) = &r.error {
-            outln!("      {}", zvol_common::text::shown(e));
+            outln!("      {e}");
         }
     }
 }
