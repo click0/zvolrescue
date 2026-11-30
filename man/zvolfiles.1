@@ -74,6 +74,11 @@ or
 A hex or passphrase file is read as
 .Ql zfs load-key
 reads one: its first line, without the newline that ends it.
+A passphrase is made a key by as many rounds of PBKDF2 as the pool
+says
+.Pq Ql pbkdf2iters ;
+more than ten million of them are said before they begin, and an
+interrupt ends them (exit status 6).
 .El
 .Sh COMMANDS
 .Ss list

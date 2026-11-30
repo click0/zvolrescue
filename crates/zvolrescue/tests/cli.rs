@@ -51,6 +51,23 @@ fn dedup_members() -> Vec<Vec<u8>> {
     members
 }
 
+/// [`plain_members`] with the volume's dataset under a passphrase that
+/// as many rounds of PBKDF2 make its key.
+fn passphrase_members(rounds: u64) -> Vec<Vec<u8>> {
+    let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+    let mut members = vec![vec![0u8; SIZE as usize], vec![0u8; SIZE as usize]];
+    let mut a = Alloc::new(0x20_0000);
+    a.passphrase = Some(zfs_read::fixture::Passphrase {
+        text: "correct horse",
+        rounds,
+    });
+    build_sample_mos(&mut pool, &mut members, &mut a);
+    for (i, m) in members.iter_mut().enumerate() {
+        pool.write_labels(i, m);
+    }
+    members
+}
+
 fn write_members(dir: &Path, members: &[Vec<u8>]) -> Vec<String> {
     members
         .iter()
@@ -1966,6 +1983,164 @@ fn list_reports_properties_only_when_asked() {
     for d in json(&out)["datasets"].as_array().expect("datasets") {
         assert!(d.get("properties").is_none(), "{d}");
     }
+}
+
+/// A dataset under a passphrase is opened by the passphrase and by
+/// nothing else: the key is the pool's rounds of PBKDF2 over it, and
+/// the dataset's own keys unwrap under that key or do not. Until now
+/// only pools a kernel made, in the workflow run by hand, held this.
+#[test]
+fn a_passphrase_opens_the_dataset_it_is_the_key_of() {
+    let dir = scratch("passphrase");
+    let plain_dir = scratch("passphrase-plain");
+    let plain = write_members(&plain_dir, &plain_members());
+    let m = write_members(&dir, &passphrase_members(1000));
+    let img = dir.join("disk0.img");
+    let o = img.to_str().unwrap();
+    let dump = |key: &[&str]| {
+        let mut args = vec!["dump", "tank/vm/disk0", &m[0], &m[1], "-o", o];
+        args.extend_from_slice(key);
+        run(&args)
+    };
+
+    let (code, _, err) = dump(&[]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("tank/vm/disk0 is encrypted (aes-256-gcm, keyformat passphrase"),
+        "{err}"
+    );
+    assert!(!img.exists());
+
+    // Its first line, without the newline that ends it.
+    let right = dir.join("right.txt");
+    std::fs::write(&right, "correct horse\nnot this line\n").unwrap();
+    let wrong = dir.join("wrong.txt");
+    std::fs::write(&wrong, "correct horse \n").unwrap();
+
+    let (code, _, err) = dump(&["--key", &format!("passphrase:{}", wrong.display())]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("tank/vm/disk0: MAC does not verify: wrong key or damaged data"),
+        "{err}"
+    );
+    assert!(!img.exists());
+    // The key is of the passphrase, and a key of 32 bytes is not it.
+    let raw = dir.join("raw.key");
+    std::fs::write(&raw, [0x11u8; 32]).unwrap();
+    let (code, _, err) = dump(&["--key", &format!("raw:{}", raw.display())]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("tank/vm/disk0: dataset expects a passphrase key, a raw key was supplied"),
+        "{err}"
+    );
+
+    let (code, out, err) = dump(&["--key", &format!("passphrase:{}", right.display())]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("tank/vm/disk0: unlocked (aes-256-gcm, key guid 0x2af3f5e07d4dc227)"),
+        "{out}"
+    );
+    // A thousand rounds are not a wait, and nothing is said of them.
+    assert!(!err.contains("PBKDF2"), "{err}");
+    let reference = plain_dir.join("disk0.img");
+    let (code, _, err) = run(&[
+        "-q",
+        "dump",
+        "tank/vm/disk0",
+        &plain[0],
+        &plain[1],
+        "-o",
+        reference.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(std::fs::read(&img).unwrap() == std::fs::read(&reference).unwrap());
+}
+
+/// How many rounds make the key is the pool's to say, and it can say
+/// 2^32 - 1: tens of minutes of one core for each encryption root, in
+/// which the run said nothing and the first interrupt was not acted on.
+/// More rounds than are done in seconds are said before they begin, and
+/// an interrupt ends them: exit 6, nothing opened to write.
+#[cfg(unix)]
+#[test]
+fn rounds_that_are_a_wait_are_said_and_an_interrupt_ends_them() {
+    use std::io::{BufRead, BufReader};
+    let dir = scratch("passphrase-rounds");
+    let m = write_members(&dir, &passphrase_members(u64::from(u32::MAX)));
+    let key = dir.join("key.txt");
+    std::fs::write(&key, "correct horse\n").unwrap();
+    let key = format!("passphrase:{}", key.display());
+    let img = dir.join("disk0.img");
+    let tree = dir.join("tree");
+    // One volume, and a tree of them: an interrupt ends the run there
+    // too, not the one volume — gone on to the next, the next key was
+    // begun.
+    for (what, args) in [
+        (
+            "one",
+            vec!["dump", "tank/vm/disk0", "-o", img.to_str().unwrap()],
+        ),
+        (
+            "a tree",
+            vec!["dump", "-r", "tank/vm", "-o", tree.to_str().unwrap()],
+        ),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zvolrescue"))
+            .args(&args)
+            .args([&m[0], &m[1]])
+            .args(["--key", &key])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run zvolrescue");
+        let stderr = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let said = loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                Ok(l) if l.contains("PBKDF2") => break l,
+                Ok(_) => {}
+                Err(_) => {
+                    child.kill().ok();
+                    panic!("{what}: nothing said of the rounds within a minute");
+                }
+            }
+        };
+        assert_eq!(
+            said,
+            "zvolrescue: tank/vm/disk0: the pool says 4294967295 rounds of PBKDF2 make its key of the passphrase (pbkdf2iters): this takes minutes or more, and an interrupt ends it",
+            "{what}"
+        );
+        let began = std::time::Instant::now();
+        let killed = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        let rest: Vec<String> = rx.try_iter().collect();
+        assert_eq!(status.code(), Some(6), "{what}: {rest:?}");
+        assert!(
+            began.elapsed().as_secs() < 30,
+            "{what}: {:?}",
+            began.elapsed()
+        );
+        assert!(
+            rest.iter().any(|l| l
+                == "zvolrescue: tank/vm/disk0: interrupted while the key was derived (exit 6)"),
+            "{what}: {rest:?}"
+        );
+    }
+    // Nothing was opened to write an image to.
+    assert!(!img.exists());
+    assert!(!tree.join("tank_vm_disk0.img").exists());
 }
 
 #[test]

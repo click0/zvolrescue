@@ -2,7 +2,7 @@
 //! subcommand.
 
 use clap::Args;
-use zfs_read::crypt::{unwrap_keys, wrapping_key, DatasetKeys, KeyMaterial};
+use zfs_read::crypt::{DatasetKeys, KeyMaterial};
 use zfs_read::dsl::{open_mos_at, walk};
 use zfs_read::zio::PoolReader;
 use zfs_read::zpl::{open_filesystem, open_objects, Filesystem};
@@ -451,11 +451,5 @@ fn unlock(
     } else {
         KeyMaterial::from_spec(spec)
     };
-    material
-        .and_then(|m| wrapping_key(&m, enc))
-        .and_then(|w| unwrap_keys(enc, &w))
-        .map_err(|e| {
-            errln!("zvolfiles: {name}: {e}");
-            exit::USAGE
-        })
+    zvol_common::dataset_keys("zvolfiles", name, material, enc)
 }

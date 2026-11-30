@@ -1457,6 +1457,46 @@ pub fn interrupt_flag() -> Arc<AtomicBool> {
     .clone()
 }
 
+/// The keys of an encrypted dataset from the key material given for it
+/// (`--key`): the wrapping key made of it, and the dataset's keys
+/// unwrapped with that. No material, the wrong format and a wrong key
+/// are exit 1: the pool is fine, the input is not.
+///
+/// A passphrase is made a key by as many rounds of PBKDF2 as the pool
+/// says, and a pool can say any number: 2^32 - 1 of them were tens of
+/// minutes for each encryption root in which the run said nothing, and
+/// which the first interrupt did not end. More rounds than are done in
+/// seconds are said before they begin, and an interrupt ends them
+/// (exit 6).
+pub fn dataset_keys(
+    tool: &str,
+    name: &str,
+    material: Result<zfs_read::crypt::KeyMaterial, zfs_read::crypt::CryptError>,
+    enc: &zfs_read::dsl::Encryption,
+) -> Result<zfs_read::crypt::DatasetKeys, u8> {
+    use zfs_read::crypt::{slow_rounds, unwrap_keys, wrapping_key_until, CryptError};
+    let stop = interrupt_flag();
+    material
+        .and_then(|m| {
+            if let Some(rounds) = slow_rounds(&m, enc) {
+                errln!(
+                    "{tool}: {name}: the pool says {rounds} rounds of PBKDF2 make its key of the passphrase (pbkdf2iters): this takes minutes or more, and an interrupt ends it"
+                );
+            }
+            wrapping_key_until(&m, enc, Some(&stop))
+        })
+        .and_then(|w| unwrap_keys(enc, &w))
+        .map_err(|e| {
+            if e == CryptError::Interrupted {
+                errln!("{tool}: {name}: {e} (exit 6)");
+                exit::INTERRUPTED
+            } else {
+                errln!("{tool}: {name}: {e}");
+                exit::USAGE
+            }
+        })
+}
+
 /// Peak resident set of this process so far, in KiB (SPEC N-03): Linux
 /// keeps it as `VmHWM` in `/proc/self/status`; elsewhere there is no
 /// answer without a system call this workspace does not make.

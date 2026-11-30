@@ -19,7 +19,6 @@ aes-gcm = { workspace = true }
 ccm = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
-pbkdf2 = { workspace = true }
 sha1 = { workspace = true }
 md-5 = { workspace = true }
 # The fixture module (a library module, used by the examples and by the
@@ -27,6 +26,12 @@ md-5 = { workspace = true }
 # already in the graph through zfs-ondisk.
 lz4_flex = { workspace = true }
 flate2 = { workspace = true }
+
+[dev-dependencies]
+# What `crypt` is held to: its PBKDF2 is its own loop over `hmac`, a
+# round at a time so that the rounds a pool asks for can be stopped, and
+# the tests hold it to this crate and to RFC 6070.
+pbkdf2 = { workspace = true }
 
 [lints]
 workspace = true

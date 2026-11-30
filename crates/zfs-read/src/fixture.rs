@@ -508,7 +508,35 @@ pub struct Alloc {
     /// with the count of what holds it active. Empty, the object
     /// directory names no such ZAP, as the sample has always been.
     pub mos_features: Vec<(&'static str, u64)>,
+    /// The sample volume's dataset under a passphrase: its directory
+    /// names a crypto key object, and that says `keyformat=passphrase`
+    /// and how many rounds of PBKDF2 make the key. The volume's blocks
+    /// are as they always were — a pointer that does not say its block
+    /// is encrypted is read as it is — so what this adds is the door,
+    /// which the programs have to open before they read anything of
+    /// the dataset.
+    pub passphrase: Option<Passphrase>,
 }
+
+/// A passphrase a fixture dataset is under ([`Alloc::passphrase`]).
+#[derive(Debug, Clone)]
+pub struct Passphrase {
+    /// The passphrase.
+    pub text: &'static str,
+    /// `pbkdf2iters`. More than [`crate::crypt::PBKDF2_SLOW`], the keys
+    /// are not wrapped under it — the fixture would be as long in the
+    /// making as the key — and no passphrase opens the dataset: it is
+    /// there for what a run does while it derives.
+    pub rounds: u64,
+}
+
+/// MOS object holding the crypto key of `tank/vm/disk0`, when the
+/// fixture puts the dataset under a passphrase.
+pub const SAMPLE_KEY_OBJECT: u64 = 16;
+
+/// `DMU_OTN_ZAP_METADATA`: what a zapified DSL directory and a crypto
+/// key object are.
+const ZAP_METADATA_OT: u8 = zfs_ondisk::dmu::OT_NEWTYPE | zfs_ondisk::dmu::OT_METADATA | 4;
 
 /// A dense volume for measurements (SPEC N-03, N-08): `bytes` of data
 /// in blocks of `blocksize`, every one present, compressed as said.
@@ -643,6 +671,7 @@ impl Alloc {
             log_left: None,
             volume_name: None,
             mos_features: Vec::new(),
+            passphrase: None,
         }
     }
 
@@ -1475,7 +1504,92 @@ pub fn build_sample_mos_variant(
             }
             .build(),
         );
-        put(12, dir_obj_with(13, 0, 5, SAMPLE_PROPS_OBJECT));
+        match a.passphrase.clone() {
+            None => put(12, dir_obj_with(13, 0, 5, SAMPLE_PROPS_OBJECT)),
+            Some(p) => {
+                // As `dsl_crypto_key_sync` leaves one: the suite and
+                // the key's GUID, the wrapped keys with their IV and
+                // MAC, and how the wrapping key is made.
+                let mut enc = crate::dsl::Encryption {
+                    crypto_key_obj: SAMPLE_KEY_OBJECT,
+                    suite: 8,
+                    key_guid: 0x2af3_f5e0_7d4d_c227,
+                    key_version: 1,
+                    root_ddobj: 12,
+                    keyformat: Some(3),
+                    keylocation: None,
+                    pbkdf2_iters: Some(p.rounds),
+                    pbkdf2_salt: Some(0x0102_0304_0506_0708),
+                    iv: vec![9; 12],
+                    mac: vec![0; 16],
+                    wrapped_master_key: vec![0; 32],
+                    wrapped_hmac_key: vec![0; 64],
+                };
+                if p.rounds <= crate::crypt::PBKDF2_SLOW {
+                    let material = crate::crypt::KeyMaterial::Passphrase(p.text.into());
+                    let wkey = crate::crypt::wrapping_key(&material, &enc).expect("a wrapping key");
+                    crate::crypt::wrap_keys(&mut enc, &wkey, &[0x11; 32], &[0x22; 64]);
+                }
+                let int = |n: u64| n.to_be_bytes().to_vec();
+                let entries = vec![
+                    ("DSL_CRYPTO_SUITE", 8, int(enc.suite)),
+                    ("DSL_CRYPTO_GUID", 8, int(enc.key_guid)),
+                    ("DSL_CRYPTO_VERSION", 8, int(enc.key_version)),
+                    ("DSL_CRYPTO_ROOT_DDOBJ", 8, int(enc.root_ddobj)),
+                    ("DSL_CRYPTO_REFCOUNT", 8, int(1)),
+                    ("keyformat", 8, int(3)),
+                    ("pbkdf2iters", 8, int(p.rounds)),
+                    ("pbkdf2salt", 8, int(0x0102_0304_0506_0708)),
+                    ("DSL_CRYPTO_IV", 1, enc.iv.clone()),
+                    ("DSL_CRYPTO_MAC", 1, enc.mac.clone()),
+                    ("DSL_CRYPTO_MASTER_KEY_1", 1, enc.wrapped_master_key.clone()),
+                    ("DSL_CRYPTO_HMAC_KEY_1", 1, enc.wrapped_hmac_key.clone()),
+                ];
+                let hdr = zfs_ondisk::zap::encode::fat_header(4096, 1, entries.len() as u64);
+                let lf = zfs_ondisk::zap::encode::leaf(4096, &entries);
+                let h = a.put(m, &hdr, ZAP_METADATA_OT, 0, 100);
+                let l = a.put(m, &lf, ZAP_METADATA_OT, 0, 100);
+                put(
+                    SAMPLE_KEY_OBJECT,
+                    DnodeSpec {
+                        object_type: ZAP_METADATA_OT,
+                        datablksz: 4096,
+                        maxblkid: 1,
+                        blkptrs: vec![h, l],
+                        ..DnodeSpec::default()
+                    }
+                    .build(),
+                );
+                // The directory zapified, as `dmu_object_zapify` makes
+                // one that has a key: a ZAP by its type, the directory
+                // still in its bonus.
+                let blk = a.put(
+                    m,
+                    &micro(4096, &[(crate::dsl::CRYPTO_KEY_OBJ, SAMPLE_KEY_OBJECT)]),
+                    ZAP_METADATA_OT,
+                    0,
+                    100,
+                );
+                put(
+                    12,
+                    DnodeSpec {
+                        object_type: ZAP_METADATA_OT,
+                        datablksz: 4096,
+                        blkptrs: vec![blk],
+                        bonus_type: ot::DSL_DIR,
+                        bonus: dsl_dir(&DslDirPhys {
+                            head_dataset_obj: 13,
+                            child_dir_zapobj: 0,
+                            parent_obj: 5,
+                            props_zapobj: SAMPLE_PROPS_OBJECT,
+                            ..Default::default()
+                        }),
+                        ..DnodeSpec::default()
+                    }
+                    .build(),
+                );
+            }
+        }
         put(13, ds_obj(&dataset_phys(12, 0, &os_zvol, 30, 0xa3, 8)));
         put(8, zap_obj(a, m, &[("before", 10)]));
         put(10, ds_obj(&dataset_phys(12, 13, &os_zvol, 25, 0xa4, 0)));

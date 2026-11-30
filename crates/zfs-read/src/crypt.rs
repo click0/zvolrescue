@@ -9,6 +9,7 @@
 //! Everything here is pure Rust (RustCrypto); nothing is written anywhere.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aes::{Aes128, Aes192, Aes256};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -16,7 +17,7 @@ use aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm};
 use ccm::consts::{U12, U16};
 use ccm::Ccm;
 use hkdf::Hkdf;
-use hmac::Hmac;
+use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::Sha512;
 use zfs_ondisk::blkptr::BlkPtr;
@@ -172,6 +173,8 @@ pub enum CryptError {
     Suite(u64),
     /// The wrapping key does not open the dataset (MAC mismatch).
     WrongKey,
+    /// The run was told to stop while the key was being derived.
+    Interrupted,
 }
 
 impl fmt::Display for CryptError {
@@ -187,16 +190,96 @@ impl fmt::Display for CryptError {
             CryptError::Metadata(s) => write!(f, "encryption metadata: {s}"),
             CryptError::Suite(c) => write!(f, "unsupported encryption suite {c}"),
             CryptError::WrongKey => write!(f, "MAC does not verify: wrong key or damaged data"),
+            CryptError::Interrupted => write!(f, "interrupted while the key was derived"),
         }
     }
 }
 
 impl std::error::Error for CryptError {}
 
+/// Rounds of PBKDF2 past which deriving a key is a wait to be said
+/// first ([`slow_rounds`]). OpenZFS makes a passphrase key with 350 000
+/// and takes no fewer than 100 000; ten million are seconds of one core.
+pub const PBKDF2_SLOW: u64 = 10_000_000;
+
+/// How many rounds of PBKDF2 `material` takes to become this dataset's
+/// key, where they are more than [`PBKDF2_SLOW`].
+///
+/// The count is the pool's, `pbkdf2iters`, and a pool can say any: one
+/// that says 2^32 - 1 is twenty minutes of a fast core, and more of a
+/// slow one, for each of its encryption roots — in which a run said
+/// nothing.
+pub fn slow_rounds(material: &KeyMaterial, enc: &Encryption) -> Option<u64> {
+    match material {
+        KeyMaterial::Passphrase(_) => enc
+            .pbkdf2_iters
+            .filter(|n| (PBKDF2_SLOW + 1..=u64::from(u32::MAX)).contains(n)),
+        KeyMaterial::Raw(_) | KeyMaterial::Hex(_) => None,
+    }
+}
+
+/// How many rounds pass between two looks at the flag that stops them.
+const PBKDF2_LOOK: u32 = 1 << 14;
+
+/// PBKDF2 with HMAC-SHA1 (RFC 8018 §5.2), a round at a time.
+///
+/// The rounds are as many as the pool says, and done in one call they
+/// could not be told to stop: the first interrupt set a flag nothing
+/// looked at until the last round. `stop` is looked at between rounds,
+/// and at once.
+fn pbkdf2_sha1(
+    password: &[u8],
+    salt: &[u8],
+    rounds: u32,
+    out: &mut [u8],
+    stop: Option<&AtomicBool>,
+) -> Result<(), CryptError> {
+    let stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
+    if stopped() {
+        return Err(CryptError::Interrupted);
+    }
+    // Keyed once: each round starts from a copy of the keyed state.
+    let keyed = <Hmac<Sha1> as Mac>::new_from_slice(password)
+        .map_err(|_| CryptError::Metadata("pbkdf2 failed".into()))?;
+    let width = <Sha1 as sha1::Digest>::output_size();
+    for (block, chunk) in out.chunks_mut(width).enumerate() {
+        let index =
+            u32::try_from(block + 1).map_err(|_| CryptError::Metadata("pbkdf2 failed".into()))?;
+        let mut mac = keyed.clone();
+        mac.update(salt);
+        mac.update(&index.to_be_bytes());
+        let mut u = mac.finalize().into_bytes();
+        let mut t = u;
+        for round in 1..rounds {
+            if round % PBKDF2_LOOK == 0 && stopped() {
+                return Err(CryptError::Interrupted);
+            }
+            let mut mac = keyed.clone();
+            mac.update(&u);
+            u = mac.finalize().into_bytes();
+            for (a, b) in t.iter_mut().zip(&u) {
+                *a ^= b;
+            }
+        }
+        chunk.copy_from_slice(&t[..chunk.len()]);
+    }
+    Ok(())
+}
+
 /// Derive the 32-byte wrapping key (`derive_key` in libzfs).
 pub fn wrapping_key(
     material: &KeyMaterial,
     enc: &Encryption,
+) -> Result<[u8; WRAPPING_KEY_LEN], CryptError> {
+    wrapping_key_until(material, enc, None)
+}
+
+/// [`wrapping_key`], given up with [`CryptError::Interrupted`] when
+/// `stop` is set: a passphrase takes as many rounds as the pool says.
+pub fn wrapping_key_until(
+    material: &KeyMaterial,
+    enc: &Encryption,
+    stop: Option<&AtomicBool>,
 ) -> Result<[u8; WRAPPING_KEY_LEN], CryptError> {
     if enc.keyformat != Some(material.keyformat()) {
         return Err(CryptError::FormatMismatch {
@@ -234,13 +317,43 @@ pub fn wrapping_key(
                 .pbkdf2_salt
                 .ok_or_else(|| CryptError::Metadata("pbkdf2salt missing".into()))?
                 .to_le_bytes();
-            let iters = u32::try_from(iters)
-                .map_err(|_| CryptError::Metadata("pbkdf2iters out of range".into()))?;
-            pbkdf2::pbkdf2::<Hmac<Sha1>>(p.as_bytes(), &salt, iters, &mut key)
-                .map_err(|_| CryptError::Metadata("pbkdf2 failed".into()))?;
+            let iters = u32::try_from(iters).map_err(|_| {
+                CryptError::Metadata(format!("pbkdf2iters {iters} is out of range"))
+            })?;
+            pbkdf2_sha1(p.as_bytes(), &salt, iters, &mut key, stop)?;
         }
     }
     Ok(key)
+}
+
+/// Wrap the keys of a dataset as `zio_crypt_key_wrap` does: what
+/// [`unwrap_keys`] undoes, for a fixture to have a dataset under a key.
+/// The wrapping key is one of 256 bits, as every one this reads is.
+pub(crate) fn wrap_keys(enc: &mut Encryption, wkey: &[u8; 32], master: &[u8], hmac: &[u8; 64]) {
+    use aes_gcm::aead::AeadInPlace;
+    let mut aad = enc.key_guid.to_le_bytes().to_vec();
+    if enc.key_version != 0 {
+        aad.extend_from_slice(&enc.suite.to_le_bytes());
+        aad.extend_from_slice(&enc.key_version.to_le_bytes());
+    }
+    let mut buf = master.to_vec();
+    buf.extend_from_slice(hmac);
+    let nonce: [u8; 12] = enc.iv.clone().try_into().expect("an IV of 12 bytes");
+    let tag = if suite_is_ccm(enc.suite) {
+        Ccm::<Aes256, U16, U12>::new_from_slice(wkey)
+            .expect("a key of 32 bytes")
+            .encrypt_in_place_detached((&nonce).into(), &aad, &mut buf)
+            .expect("wrapped")
+    } else {
+        Aes256Gcm::new_from_slice(wkey)
+            .expect("a key of 32 bytes")
+            .encrypt_in_place_detached((&nonce).into(), &aad, &mut buf)
+            .expect("wrapped")
+    };
+    enc.wrapped_master_key = buf[..master.len()].to_vec();
+    enc.wrapped_master_key.resize(32, 0); // stored as MASTER_KEY_MAX_LEN
+    enc.wrapped_hmac_key = buf[master.len()..].to_vec();
+    enc.mac = tag.to_vec();
 }
 
 /// The unwrapped keys of one encryption root.
@@ -555,7 +668,6 @@ pub fn unwrap_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes_gcm::aead::AeadInPlace;
 
     fn enc_with(suite: u64, version: u64, keyformat: u64) -> Encryption {
         Encryption {
@@ -575,33 +687,6 @@ mod tests {
         }
     }
 
-    /// Wrap like zio_crypt_key_wrap does, to have something to unwrap.
-    fn wrap(enc: &mut Encryption, wkey: &[u8; 32], master: &[u8], hmac: &[u8; 64]) {
-        let mut aad = enc.key_guid.to_le_bytes().to_vec();
-        if enc.key_version != 0 {
-            aad.extend_from_slice(&enc.suite.to_le_bytes());
-            aad.extend_from_slice(&enc.key_version.to_le_bytes());
-        }
-        let mut buf = master.to_vec();
-        buf.extend_from_slice(hmac);
-        let nonce: [u8; 12] = enc.iv.clone().try_into().unwrap();
-        let tag = if suite_is_ccm(enc.suite) {
-            Ccm::<Aes256, U16, U12>::new_from_slice(wkey)
-                .unwrap()
-                .encrypt_in_place_detached((&nonce).into(), &aad, &mut buf)
-                .unwrap()
-        } else {
-            Aes256Gcm::new_from_slice(wkey)
-                .unwrap()
-                .encrypt_in_place_detached((&nonce).into(), &aad, &mut buf)
-                .unwrap()
-        };
-        enc.wrapped_master_key = buf[..master.len()].to_vec();
-        enc.wrapped_master_key.resize(32, 0); // stored as MASTER_KEY_MAX_LEN
-        enc.wrapped_hmac_key = buf[master.len()..].to_vec();
-        enc.mac = tag.to_vec();
-    }
-
     #[test]
     fn unwrap_gcm_and_ccm_both_versions() {
         let wkey = [0x42u8; 32];
@@ -610,7 +695,7 @@ mod tests {
             for version in [0u64, 1] {
                 let master: Vec<u8> = (0..keylen as u8).collect();
                 let mut enc = enc_with(suite, version, 1);
-                wrap(&mut enc, &wkey, &master, &hmac);
+                wrap_keys(&mut enc, &wkey, &master, &hmac);
                 let keys = unwrap_keys(&enc, &wkey).unwrap();
                 assert_eq!(keys.master, master, "suite {suite} v{version}");
                 assert_eq!(keys.hmac, hmac.to_vec());
@@ -644,6 +729,164 @@ mod tests {
             .unwrap();
         assert_eq!(k, expect);
         assert_ne!(k, [0; 32]);
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The loop is RFC 8018's: the test vectors of RFC 6070, one of
+    /// them of more than one block of output and one with a NUL in the
+    /// password and the salt, and the `pbkdf2` crate over counts of
+    /// rounds either side of where the flag is looked at.
+    #[test]
+    fn pbkdf2_is_the_rfcs_and_the_crates() {
+        for (password, salt, rounds, expect) in [
+            (
+                &b"password"[..],
+                &b"salt"[..],
+                1,
+                "0c60c80f961f0e71f3a9b524af6012062fe037a6",
+            ),
+            (
+                b"password",
+                b"salt",
+                2,
+                "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957",
+            ),
+            (
+                b"password",
+                b"salt",
+                4096,
+                "4b007901b765489abead49d926f721d065a429c1",
+            ),
+            (
+                b"passwordPASSWORDpassword",
+                b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+                4096,
+                "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038",
+            ),
+            (
+                b"pass\0word",
+                b"sa\0lt",
+                4096,
+                "56fa6aa75548099dcc37d7f03425e0c3",
+            ),
+        ] {
+            let expect = hex(expect);
+            let mut out = vec![0u8; expect.len()];
+            pbkdf2_sha1(password, salt, rounds, &mut out, None).unwrap();
+            assert_eq!(out, expect, "{rounds} round(s)");
+        }
+        let never = AtomicBool::new(false);
+        for rounds in [
+            1,
+            2,
+            3,
+            PBKDF2_LOOK - 1,
+            PBKDF2_LOOK,
+            PBKDF2_LOOK + 1,
+            40_000,
+        ] {
+            for len in [1, 19, 20, 21, 32, 40, 64] {
+                let (mut ours, mut theirs) = (vec![0u8; len], vec![0u8; len]);
+                // A password longer than a block of the hash is hashed
+                // first, which is HMAC's rule and not this loop's.
+                let password = [0x5au8; 100];
+                pbkdf2_sha1(
+                    &password[..rounds as usize % 101],
+                    b"NaCl",
+                    rounds,
+                    &mut ours,
+                    Some(&never),
+                )
+                .unwrap();
+                pbkdf2::pbkdf2::<Hmac<Sha1>>(
+                    &password[..rounds as usize % 101],
+                    b"NaCl",
+                    rounds,
+                    &mut theirs,
+                )
+                .unwrap();
+                assert_eq!(ours, theirs, "{rounds} round(s), {len} byte(s)");
+            }
+        }
+    }
+
+    /// As many rounds as a pool can say are not gone through before the
+    /// run can be told to stop: with the flag set there is no first
+    /// round, and set on the way the rounds end where it is next looked
+    /// at. They were one call, tens of minutes of it.
+    #[test]
+    fn a_key_of_any_number_of_rounds_can_be_stopped() {
+        let mut enc = enc_with(8, 1, 3);
+        enc.pbkdf2_iters = Some(u64::from(u32::MAX));
+        let passphrase = KeyMaterial::Passphrase("password".into());
+        assert_eq!(slow_rounds(&passphrase, &enc), Some(u64::from(u32::MAX)));
+        let stop = std::sync::Arc::new(AtomicBool::new(true));
+        assert_eq!(
+            wrapping_key_until(&passphrase, &enc, Some(&stop)),
+            Err(CryptError::Interrupted)
+        );
+        stop.store(false, Ordering::Relaxed);
+        let setter = {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                stop.store(true, Ordering::Relaxed);
+            })
+        };
+        let began = std::time::Instant::now();
+        assert_eq!(
+            wrapping_key_until(&passphrase, &enc, Some(&stop)),
+            Err(CryptError::Interrupted)
+        );
+        setter.join().unwrap();
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+        // A key that is not derived is not waited for, and a flag is
+        // nothing to it.
+        stop.store(true, Ordering::Relaxed);
+        let raw = enc_with(8, 1, 1);
+        assert_eq!(
+            wrapping_key_until(&KeyMaterial::Raw(vec![5; 32]), &raw, Some(&stop)),
+            Ok([5; 32])
+        );
+    }
+
+    /// What is a wait to be said first: more rounds than ten million,
+    /// of a passphrase, and no more than can be done at all.
+    #[test]
+    fn the_rounds_that_are_a_wait() {
+        let mut enc = enc_with(8, 1, 3);
+        let passphrase = KeyMaterial::Passphrase("password".into());
+        for (rounds, slow) in [
+            (350_000, false),
+            (PBKDF2_SLOW, false),
+            (PBKDF2_SLOW + 1, true),
+            (u64::from(u32::MAX), true),
+            (u64::from(u32::MAX) + 1, false),
+        ] {
+            enc.pbkdf2_iters = Some(rounds);
+            assert_eq!(
+                slow_rounds(&passphrase, &enc),
+                slow.then_some(rounds),
+                "{rounds}"
+            );
+            assert_eq!(slow_rounds(&KeyMaterial::Raw(vec![5; 32]), &enc), None);
+            assert_eq!(slow_rounds(&KeyMaterial::Hex("0a".repeat(32)), &enc), None);
+        }
+        // More than can be counted is refused by its number, not begun.
+        assert_eq!(
+            wrapping_key(&passphrase, &enc),
+            Err(CryptError::Metadata(
+                "pbkdf2iters 4294967296 is out of range".into()
+            ))
+        );
+        enc.pbkdf2_iters = None;
+        assert_eq!(slow_rounds(&passphrase, &enc), None);
     }
 
     #[test]

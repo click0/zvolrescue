@@ -136,6 +136,24 @@ tagged. `v0.7.1` is the release that carries those six.
   could be changed that way: without the count the log is hashed whole,
   which is the stricter check. A report of format 1 may be from before
   the count was written, and is of the whole log as before.
+* **How many rounds make a key of a passphrase is the pool's to say,
+  and is no longer a wait without a word or an end.** `--key
+  passphrase:FILE` and `prompt` make the key by as many rounds of
+  PBKDF2 as the pool's `pbkdf2iters` says, and a pool can say any
+  number. One that said 2^32 − 1 — damaged, or made to — was tens of
+  minutes of one core for each encryption root, in which `zvolrescue
+  dump` and `zvolfiles` said nothing and the first interrupt set a flag
+  nothing looked at until the last round. More than ten million rounds
+  are said before they begin, by the dataset and their number, and an
+  interrupt ends them: exit 6, nothing opened to write, and a `dump -r`
+  does not go on to the next dataset and its key. A number past
+  2^32 − 1 is refused by its value. The rounds are the tool's own loop
+  over `hmac` now — the `pbkdf2` crate's one call could not be looked
+  in on — as fast as that crate, and held to it and to the vectors of
+  RFC 6070 in the tests. A dataset under a passphrase is in the
+  fixtures with it: no key, the wrong format, the wrong passphrase and
+  the right one are tested on every push, where only the pools a kernel
+  made, in the workflow run by hand, held them.
 
 ### Added
 

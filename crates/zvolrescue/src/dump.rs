@@ -7,7 +7,7 @@ use std::time::Instant;
 use zvol_common::{errln, outln};
 
 use serde::{Deserialize, Serialize};
-use zfs_read::crypt::{unwrap_keys, wrapping_key, DatasetKeys, KeyMaterial};
+use zfs_read::crypt::{DatasetKeys, KeyMaterial};
 use zfs_read::dsl::{open_mos_at, walk, Dataset, DatasetTree, Encryption};
 use zfs_read::hash::{Digests, Extra};
 use zfs_read::pool::{select_uberblock, Candidate, TxgSelect};
@@ -608,7 +608,8 @@ fn find_dataset<'c>(
 
 /// Turn `--key` into the dataset keys of `enc`, or explain what is
 /// missing. No key, an unparsable spec, the wrong format and a wrong key
-/// are all exit `USAGE`: the pool is fine, the input is not.
+/// are all exit `USAGE`: the pool is fine, the input is not. An
+/// interrupt while a passphrase is made a key is exit `INTERRUPTED`.
 fn unlock(ds: &Dataset, enc: &Encryption, spec: Option<&str>) -> Result<DatasetKeys, u8> {
     let Some(spec) = spec else {
         errln!(
@@ -632,13 +633,7 @@ fn unlock(ds: &Dataset, enc: &Encryption, spec: Option<&str>) -> Result<DatasetK
     } else {
         KeyMaterial::from_spec(spec)
     };
-    material
-        .and_then(|m| wrapping_key(&m, enc))
-        .and_then(|w| unwrap_keys(enc, &w))
-        .map_err(|e| {
-            errln!("zvolrescue: {}: {e}", ds.name);
-            exit::USAGE
-        })
+    zvol_common::dataset_keys("zvolrescue", &ds.name, material, enc)
 }
 
 /// Extract one volume to `output`. `Err(code)` is a hard failure; a
@@ -1433,6 +1428,15 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                         k
                     }
                     Err(c) => {
+                        if opts.recursive && c == exit::INTERRUPTED {
+                            // An interrupt ends the run, not just the
+                            // volume, here as in an extraction: gone on
+                            // to the next dataset, the next key was
+                            // begun. The volume was not come to.
+                            left.insert(0, output);
+                            code = code.max(c);
+                            break;
+                        }
                         if opts.recursive {
                             out.skipped
                                 .push(format!("{}: encrypted, not unlocked (exit {c})", ds.name));
