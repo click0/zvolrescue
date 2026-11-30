@@ -967,6 +967,120 @@ fn a_size_no_image_can_have_is_refused() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What a record says of its dnode is read off the dnode in the same
+/// record, and one that says otherwise is not an index a scan wrote:
+/// `dump` took the size from the record — 128 TiB of it, hashed as
+/// zeros past the last block, "implied by the dnode" — and said "4
+/// block(s) of 512 bytes" of a volume of 8 KiB blocks. And a dnode that
+/// is not hex was cut inside a character, which is a panic. `list` and
+/// `dump` refuse such an index, by the candidate and the field, before
+/// anything is opened to write.
+#[test]
+fn an_index_that_contradicts_its_own_dnode_is_refused() {
+    let dir = scratch("index-dnode");
+    let members = carved_members(&dir, 0x4242, "member");
+    let carve = dir.join("carve");
+    let carve_s = carve.to_string_lossy().into_owned();
+    let (code, _, err) = run(&["-q", "scan", &members[0], &members[1], "-o", &carve_s]);
+    assert_eq!(code, 0, "{err}");
+    let index = carve.join("candidates.json");
+    let as_scanned = std::fs::read(&index).unwrap();
+    let good: serde_json::Value = serde_json::from_slice(&as_scanned).unwrap();
+    let c = &good["candidates"][0];
+    assert_eq!(c["id"], "c0001", "{c}");
+    let hex = c["dnode_hex"].as_str().unwrap().to_string();
+    // The same dnode with another last block: `dn_maxblkid` is its
+    // bytes 16..24.
+    let mut other = hex.clone();
+    assert_eq!(&other[32..34], "03", "{hex}");
+    other.replace_range(32..34, "63");
+    let img = dir.join("carved.img");
+    let edits: [(&str, serde_json::Value, &str); 9] = [
+        (
+            "implied_size",
+            (1u64 << 47).into(),
+            "implied_size is 140737488355328, and the dnode in the same record says 32768",
+        ),
+        (
+            "volblocksize",
+            512.into(),
+            "volblocksize is 512, and the dnode in the same record says 8192",
+        ),
+        (
+            "maxblkid",
+            99.into(),
+            "maxblkid is 99, and the dnode in the same record says 3",
+        ),
+        (
+            "levels",
+            6.into(),
+            "levels is 6, and the dnode in the same record says 1",
+        ),
+        (
+            "dnode_type_code",
+            19.into(),
+            "dnode_type_code is 19, and the dnode in the same record says 23",
+        ),
+        (
+            "birth",
+            7.into(),
+            "birth is 7, and the dnode in the same record says 100",
+        ),
+        (
+            "dnode_hex",
+            other.into(),
+            "maxblkid is 3, and the dnode in the same record says 99",
+        ),
+        (
+            "dnode_hex",
+            format!("\u{1f600}{}", &hex[4..]).into(),
+            "c0001: dnode: not hex digits",
+        ),
+        ("dnode_hex", hex[..hex.len() - 2].into(), "c0001: dnode: "),
+    ];
+    for (field, value, said) in edits {
+        let mut edited = good.clone();
+        edited["candidates"][0][field] = value;
+        std::fs::write(&index, serde_json::to_vec(&edited).unwrap()).unwrap();
+        let (code, out, err) = run(&["list", &carve_s]);
+        assert_eq!(code, 2, "list, {field}: {out}{err}");
+        assert!(err.contains(said), "list, {field}: {err}");
+        assert!(
+            err.contains("candidates.json: c0001: "),
+            "list, {field}: {err}"
+        );
+        assert!(out.is_empty(), "list, {field}: {out}");
+        let (code, _, err) = run(&[
+            "dump",
+            &carve_s,
+            "c0001",
+            &members[0],
+            &members[1],
+            "-o",
+            img.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "dump, {field}: {err}");
+        assert!(err.contains(said), "dump, {field}: {err}");
+        assert!(!img.exists(), "an image was opened, {field}");
+    }
+    // As the scan wrote it, it is read as before.
+    std::fs::write(&index, &as_scanned).unwrap();
+    let (code, _, err) = run(&["list", &carve_s]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&[
+        "-q",
+        "dump",
+        &carve_s,
+        "c0001",
+        &members[0],
+        &members[1],
+        "-o",
+        img.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A carve's extraction is on the record in the shape `zvolrescue dump`
 /// gives one — `volumes`, with the pool it came from — so a report
 /// built from the log has it; it had none. And a candidate read

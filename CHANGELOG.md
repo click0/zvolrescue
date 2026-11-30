@@ -108,6 +108,23 @@ tagged. `v0.7.1` is the release that carries those six.
   call. Found by the new fuzz target `text`. The same of a dRAID's
   allocation of no bytes, which was one less than zero rows, and of the
   object after the last object number there is, which was object 0.
+* **`zvolcarve`: an index that says of a dnode what the dnode does not
+  is refused.** A record of `candidates.json` carries the candidate's
+  dnode, and beside it the type, block size, depth, last block, birth
+  and implied size read off that dnode when the scan wrote the record.
+  `list` and `dump` took those from the record: with `implied_size`
+  changed — a file edited, or damaged — `dump` wrote an image of that
+  size, hashing the zeros past the last block for as long as 128 TiB of
+  them take, and said the size was "implied by the dnode"; with
+  `volblocksize` changed it said "4 block(s) of 512 bytes" of a volume
+  of 8 KiB blocks. Each record is held to its own dnode when the index
+  is read, and one that differs is refused by its candidate and its
+  field: by `list` and `dump` with exit 2, before anything is opened to
+  write, and by `scan --resume`, which leaves the workspace as it is.
+  What a filesystem inside the volume says it was made for is not in
+  the dnode, and is still the scan's record of it. A dnode in the index
+  that was not hex digits ended the run in a panic where it held a
+  character of three or four bytes; it is refused as the others are.
 
 ### Added
 

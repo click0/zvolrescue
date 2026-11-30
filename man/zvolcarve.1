@@ -465,6 +465,16 @@ Collect probes from at most this many dnodes; default 4096.
 .El
 .Sh FILES
 .Bl -tag -width Ds
+.It Pa dir/candidates.json
+The index of a scan, which
+.Cm list
+and
+.Cm dump
+read.
+Each record carries the candidate's dnode, and what the record says of
+that dnode \(em its type, block size, depth, last block and the size
+they imply \(em is held to it: an index that says otherwise is not one a
+scan wrote, and is refused (exit 2).
 .It Pa dir/state.json
 The state of a scan, for
 .Fl -resume .

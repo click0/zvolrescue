@@ -7,6 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use zfs_ondisk::carve::Profile;
+use zfs_ondisk::dmu::DnodePhys;
+use zfs_ondisk::Endian;
 
 /// Index format this build writes and understands.
 pub const INDEX_VERSION: u32 = 1;
@@ -330,7 +333,55 @@ pub fn load_index(dir: &Path) -> Result<Index, String> {
             index.index_version
         ));
     }
+    for c in &index.candidates {
+        c.dnode()
+            .and_then(|d| c.against(&d))
+            .map_err(|e| format!("{}: {}: {e}", path.display(), c.id))?;
+    }
     Ok(index)
+}
+
+impl Candidate {
+    /// The dnode's own bytes, as the record carries them.
+    pub fn dnode_bytes(&self) -> Result<Vec<u8>, String> {
+        from_hex(&self.dnode_hex).map_err(|e| format!("dnode: {e}"))
+    }
+
+    /// The dnode the record carries.
+    pub fn dnode(&self) -> Result<DnodePhys, String> {
+        DnodePhys::parse(&self.dnode_bytes()?, Endian::Little).map_err(|e| format!("dnode: {e}"))
+    }
+
+    /// What the record says of its dnode, held to the dnode it carries.
+    ///
+    /// The type, the block size, the depth, the last block and the size
+    /// they imply are read off the dnode when the scan writes the
+    /// record, and `list` and `dump` took them from the record: with
+    /// one of them changed — a file edited, or damaged — `dump` wrote an
+    /// image of the size the record gave and said it was "implied by
+    /// the dnode", and `list` showed a volume the dnode is not. A record
+    /// that says of its dnode what the dnode does not is not one a scan
+    /// wrote.
+    fn against(&self, d: &DnodePhys) -> Result<(), String> {
+        let said = [
+            (
+                "dnode_type_code",
+                u64::from(self.dnode_type_code),
+                u64::from(d.object_type),
+            ),
+            ("volblocksize", self.volblocksize, d.datablksz()),
+            ("levels", u64::from(self.levels), u64::from(d.nlevels)),
+            ("maxblkid", self.maxblkid, d.maxblkid),
+            ("implied_size", self.implied_size, Profile::implied_size(d)),
+            ("birth", self.birth, Profile::birth(d)),
+        ];
+        match said.iter().find(|(_, record, dnode)| record != dnode) {
+            Some((field, record, dnode)) => Err(format!(
+                "{field} is {record}, and the dnode in the same record says {dnode}: not an index as a scan writes it"
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Hex, as the index stores a dnode.
@@ -338,13 +389,51 @@ pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Back from hex, refusing anything that is not a whole number of bytes.
+/// Back from hex, refusing anything that is not a whole number of bytes
+/// in hex digits and nothing else.
+///
+/// Taken two bytes of the string at a time: sliced as text, a string
+/// with a character of three or four bytes in it — an index edited, or
+/// damaged — was cut inside that character, and the run ended in a
+/// panic. And a pair such as `+f`, which is a number to a parser of
+/// numbers, is not two hex digits.
 pub fn from_hex(s: &str) -> Result<Vec<u8>, String> {
     if s.len() % 2 != 0 {
         return Err("odd number of hex digits".into());
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string()))
+    let digit = |b: u8| {
+        char::from(b)
+            .to_digit(16)
+            .map(|d| d as u8)
+            .ok_or_else(|| "not hex digits".to_string())
+    };
+    s.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| Ok(digit(pair[0])? << 4 | digit(pair[1])?))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_is_hex_digits_in_pairs_and_nothing_else() {
+        assert_eq!(from_hex("00ff7Fa0").unwrap(), [0x00, 0xff, 0x7f, 0xa0]);
+        assert_eq!(from_hex("").unwrap(), [0u8; 0]);
+        assert_eq!(
+            to_hex(&from_hex("0123456789abcdef").unwrap()),
+            "0123456789abcdef"
+        );
+        assert!(from_hex("abc").is_err());
+        // A number to `from_str_radix`, which takes a sign.
+        assert!(from_hex("+f").is_err());
+        assert!(from_hex("0x").is_err());
+        // Four bytes that are one character, three and one, two and
+        // two: cut as text, the first two were cut inside a character.
+        for s in ["\u{1f600}", "\u{20ac}a", "\u{e9}\u{e9}", "a\u{20ac}"] {
+            assert_eq!(s.len() % 2, 0, "{s}");
+            assert!(from_hex(s).is_err(), "{s}");
+        }
+    }
 }
