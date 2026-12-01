@@ -305,6 +305,86 @@ for l in sys.stdin:
     echo "   $id: list exit $code; see $WORK/out/$id-diff.txt" >&2
     return 1
 }
+# The rehearsed incident's volume as the members hold it (H1, H2). A
+# block of it is on a mirror at its DVA's offset past the 4 MiB of
+# labels, on both members.
+#   h_tree before LISTING: every block `zdb -dddddd` lists, each copy
+#     with the hash of what lies there now, into $H_TREE.
+#   h_tree IMG COUNTED exact|subset: IMG against the volume as the kernel
+#     read it and against the members as they are now. Every block that
+#     differs is zeroed, and there are COUNTED of them; every one of them
+#     is a block the members no longer hold — overwritten where it lay,
+#     or behind an indirect block overwritten in every copy — so nothing
+#     the pool still had was given up; and with `exact`, every block the
+#     members no longer hold is among them. (`subset` is for an image
+#     read while the pool was written to: more is gone by now.)
+h_tree() {
+    python3 - "$H_TREE" "$WORK/img/inc0.img" "$WORK/img/inc1.img" "$WORK/h-disk0.raw" "$@" <<'PY'
+import hashlib, json, re, sys
+store, m0, m1, ref, mode, *rest = sys.argv[1:]
+LABELS = 4 << 20
+def held(at, size):
+    out = []
+    for m in (m0, m1):
+        with open(m, "rb") as f:
+            f.seek(LABELS + at)
+            out.append(hashlib.sha256(f.read(size)).hexdigest())
+    return out
+if mode == "before":
+    blocks = []
+    for l in open(rest[0], errors="replace"):
+        m = re.match(r"\s*([0-9a-f]+)\s+L(\d+)\s+((?:\d+:[0-9a-f]+:[0-9a-f]+\s+)+)([0-9a-f]+)L/([0-9a-f]+)P", l)
+        if not m:
+            continue
+        psize = int(m.group(5), 16)
+        copies = [{"at": int(o, 16), "size": psize, "was": held(int(o, 16), psize)[0]}
+                  for _, o, _ in re.findall(r"(\d+):([0-9a-f]+):([0-9a-f]+)", m.group(3))]
+        blocks.append({"offset": int(m.group(1), 16), "level": int(m.group(2)), "lsize": int(m.group(4), 16), "copies": copies})
+    assert any(b["level"] == 0 for b in blocks), "zdb listed no data block of the volume"
+    json.dump(blocks, open(store, "w"))
+    print(f"{len(blocks)} blocks listed, {max(b['level'] for b in blocks) + 1} level(s)")
+    sys.exit(0)
+img, said, how = mode, int(rest[0]), rest[1]
+a = open(img, "rb").read(); b = open(ref, "rb").read()
+assert len(a) == len(b), f"the image is {len(a)} bytes, the volume {len(b)}"
+bs = 16384
+zeroed = set()
+for off in range(0, len(b), bs):
+    x, y = a[off:off + bs], b[off:off + bs]
+    if x == y:
+        continue
+    assert not any(x), f"the block at {off} is neither the kernel's nor zeroed"
+    zeroed.add(off)
+assert len(zeroed) == said, f"{len(zeroed)} block(s) differ, {said} counted"
+if not store:
+    print(f"{len(zeroed)} of {len(b) // bs} blocks zeroed and counted, the rest the kernel's bytes (zdb's listing of the volume was not read: not held to the members)")
+    sys.exit(0)
+blocks = json.load(open(store))
+there = {(k["level"], k["offset"]): any(c["was"] in held(c["at"], c["size"]) for c in k["copies"]) for k in blocks}
+bs = next(k["lsize"] for k in blocks if k["level"] == 0)
+fan = next((k["lsize"] for k in blocks if k["level"] > 0), 131072) // 128
+top = max(k["level"] for k in blocks)
+gone = {}
+for off in sorted(k["offset"] for k in blocks if k["level"] == 0):
+    for level in range(top, -1, -1):
+        span = bs * fan ** level
+        if not there.get((level, off // span * span), False):
+            gone[off] = level
+            break
+kept = sorted(zeroed - set(gone))
+assert not kept, f"{len(kept)} block(s) zeroed that the members still hold whole, pointers and all: the first at {kept[0]}"
+missed = sorted(set(gone) - zeroed)
+if how == "exact":
+    assert not missed, f"{len(missed)} block(s) read that the members no longer hold by this check: the first at {missed[0]} — the check is wrong, or the image is"
+if not zeroed and not gone:
+    print(f"every block the kernel's, and all {len(there)} blocks of zdb's listing still on the members")
+elif not zeroed:
+    print(f"every block the kernel's ({len(gone)} of them gone from the members since)")
+else:
+    own = sum(1 for o in zeroed if gone[o] == 0)
+    print(f"{len(zeroed)} of {len(b) // bs} blocks lost, zeroed and counted — {own} overwritten where they lay, {len(zeroed) - own} behind an indirect block overwritten in every copy — and no block the members still hold given up; the rest the kernel's bytes")
+PY
+}
 # Hash of the first and last 4 MiB of a device (A1, G5).
 edges() { { dd if="$1" bs=1M count=4 status=none; dd if="$1" bs=1M skip=$(( $(devsize "$1") / 1048576 - 4 )) status=none; } | sha_stdin; }
 
@@ -605,6 +685,11 @@ zpool sync "${P}h"
 # The bytes as the kernel read them, not only their hash: a partial
 # image is held to them block by block, as D1's is.
 dd if="$(zdev "${P}h/vm/disk0")" of="$WORK/h-disk0.raw" bs=1M status=none
+# And where every block of it lies, from zdb, with what each copy holds
+# now: what a partial image lost is held to what the members still have.
+H_TREE=$WORK/h-tree.json
+zdb -dddddd "${P}h/vm/disk0" 1 > "$WORK/out/h-blocks.txt" 2>/dev/null
+h_tree before "$WORK/out/h-blocks.txt" > "$WORK/out/h-tree.txt" 2>&1 || H_TREE=""
 H_BEFORE=""; H2_CODE=""
 if [ -r "$INCIDENT" ]; then
     if sh "$INCIDENT" before -o "$WORK/incident-before" "${P}h/vm/disk0" > "$WORK/out/h-before.log" 2>&1; then H_BEFORE=ok; else H_BEFORE=failed; fi
@@ -923,25 +1008,6 @@ else result D8 FAIL "exit $code; $(tail -n 1 "$WORK/out/d8-assert.err" 2>/dev/nu
 # run ended as the tool promises it may; what is checked here besides is
 # the record — every row the script fills is filled, and nothing in it
 # names the pool, a member or this directory.
-# h_partial IMG COUNTED: the image is the volume as the kernel read it
-# with COUNTED blocks of it zeroed, and differs from it nowhere else.
-h_partial() {
-    python3 - "$1" "$WORK/h-disk0.raw" "$2" <<'PY'
-import sys
-img, ref, said = sys.argv[1], sys.argv[2], int(sys.argv[3])
-a = open(img, "rb").read(); b = open(ref, "rb").read()
-assert len(a) == len(b), f"the image is {len(a)} bytes, the volume {len(b)}"
-bs = 16384; lost = 0
-for off in range(0, len(b), bs):
-    x, y = a[off:off + bs], b[off:off + bs]
-    if x == y:
-        continue
-    assert not any(x), f"the block at {off} is neither the kernel's nor zeroed"
-    lost += 1
-assert lost == said, f"{lost} block(s) differ, {said} counted"
-print(f"{lost} of {len(b) // bs} blocks lost to the pool's own writes, each zeroed and counted, the rest the kernel's bytes")
-PY
-}
 h_check() { # h_check ID DIR EXIT
     hid=$1; hdir=$2; hcode=$3
     rec=$hdir/record.md
@@ -956,10 +1022,14 @@ h_check() { # h_check ID DIR EXIT
     [ ! -x "$(dirname "$ZR")/zvoltimeline" ] || grep -q '^| Volume as found | destroyed at txg [0-9]' "$rec" 2>/dev/null || found=no
     how=$(echo "$verdict" | cut -d: -f1)
     case "$hcode:$verdict" in
-        0:partial*)
+        0:bit-exact*|0:partial*)
+            # The image held to the kernel's bytes and to what the members
+            # still have: exactly for H1, read with the pool at rest; for
+            # H2 only that nothing still there was given up.
             counted=$(sed -n 's/^blocks: .* \([0-9][0-9]*\) zeroed (unreadable).*/\1/p' "$hdir/after.txt")
-            if how=$(h_partial "$hdir/volume.img" "${counted:-0}" 2>"$WORK/out/$lower-partial.err"); then how="partial (exit 4): $how"
-            else result "$hid" FAIL "a partial image that is not the volume with its counted blocks zeroed: $(tail -n 1 "$WORK/out/$lower-partial.err")"; return; fi ;;
+            if [ "$hid" = H1 ]; then exact=exact; else exact=subset; fi
+            if held=$(h_tree "$hdir/volume.img" "${counted:-0}" "$exact" 2>"$WORK/out/$lower-image.err"); then how="$how: $held"
+            else result "$hid" FAIL "$how, and the image is not what it says: $(tail -n 1 "$WORK/out/$lower-image.err")"; return; fi ;;
     esac
     case "$hcode:$verdict" in
         0:bit-exact*|0:partial*)

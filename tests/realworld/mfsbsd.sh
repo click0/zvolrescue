@@ -191,6 +191,9 @@ if [ -r "$INCIDENT" ]; then
     if ! zpool import "$POOL" >/dev/null 2>"$WORK/out/h-import.err"; then verdict="the pool did not import: $(head -n 1 "$WORK/out/h-import.err")"
     else
         i=0; while [ ! -e "$dev" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+        # The bytes as the kernel reads them, for a partial image to be
+        # held to: no python here, so cmp and awk do it.
+        dd if="$dev" of="$WORK/h-vol.raw" bs=1M 2>/dev/null
         if ! sh "$INCIDENT" before -o "$WORK/incident-before" "$VOL" > "$WORK/out/h-before.log" 2>&1; then
             verdict="incident.sh before: $(tail -n 1 "$WORK/out/h-before.log")"; zpool export "$POOL"
         elif ! zfs destroy "$VOL" || ! zpool export "$POOL"; then verdict="the destroy or the export failed"
@@ -211,10 +214,21 @@ if [ -r "$INCIDENT" ]; then
     leak=""
     for w in "$POOL" "$D0" "$D1" "$WORK"; do grep -qF -- "$w" "$rec" 2>/dev/null && leak="$leak $w"; done
     yours=$(grep -c 'yours to write' "$rec" 2>/dev/null)
+    how=$(echo "$verdict" | cut -d: -f1)
+    case "$hcode:$verdict" in
+        0:partial*)
+            # Every byte that differs from the kernel's reading is a zero,
+            # and the 16 KiB blocks that differ are as many as were counted.
+            counted=$(sed -n 's/^blocks: .* \([0-9][0-9]*\) zeroed (unreadable).*/\1/p' "$WORK/incident/after.txt")
+            # shellcheck disable=SC2046
+            set -- $(cmp -l "$WORK/h-vol.raw" "$WORK/incident/volume.img" 2>/dev/null | awk 'BEGIN { last = -1 } { if ($3 != 0) bad++; b = int(($1 - 1) / 16384); if (b != last) { n++; last = b } } END { print n + 0, bad + 0 }')
+            if [ "$1" = "${counted:-none}" ] && [ "$2" = 0 ]; then how="$how: $1 blocks zeroed and counted, the rest the kernel's bytes"
+            else hcode=wrong; verdict="a partial image that is not the volume with its $counted counted blocks zeroed: $1 block(s) differ, $2 byte(s) of them not zero"; fi ;;
+    esac
     case "$hcode:$verdict" in
         0:bit-exact*|0:partial*)
             if [ -z "$leak" ] && [ "$yours" = 5 ] && ! grep -q '[?]' "$rec"; then
-                result H1 PASS "$(echo "$verdict" | cut -d: -f1); $(sed -n 's/^inputs: //p' "$WORK/incident/after.txt"); the record names nothing and is filled but for the operator's five lines"
+                result H1 PASS "$how; $(sed -n 's/^inputs: //p' "$WORK/incident/after.txt"); the record names nothing and is filled but for the operator's five lines"
             else result H1 FAIL "the record: names in it:${leak:- none}; lines left to the operator: $yours, wanted 5"; fi ;;
         *) result H1 FAIL "incident.sh exit ${hcode:-none}: ${verdict:-$(tail -n 1 "$WORK/out/h1-after.log" 2>/dev/null)}" ;;
     esac

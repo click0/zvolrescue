@@ -490,8 +490,12 @@ tagged. `v0.7.1` is the release that carries those six.
   of the kernel matrix on Ubuntu, Debian and FreeBSD — H2 reads the
   members of a pool still imported and written to, which nothing had
   done — H1 on mfsBSD, and the script on a fixture on every push. A
-  rehearsal is on a pool made for it, and is not counted. An issue
-  form, *Incident*, is the way in for somebody else's.
+  partial image is held there to the kernel's bytes and to what the
+  members still hold, by `zdb`'s listing of the volume's blocks: every
+  block zeroed is one the pool has overwritten, or one behind an
+  indirect block it has overwritten in every copy, and nothing it still
+  had is given up. A rehearsal is on a pool made for it, and is not
+  counted. An issue form, *Incident*, is the way in for somebody else's.
 
 ### Changed
 
