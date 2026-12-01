@@ -194,6 +194,20 @@ recorded.
   went in. A message that is not a listing — an error that names a
   dataset — therefore still shows the two alike; the JSON holds every
   name itself, as it did.
+* **The damage matrix knows a block with no checksum by both its
+  names.** A block of a dataset with `checksum=off` that will not
+  decompress or decrypt under damage is not the tool's defect: nothing
+  could tell that its bytes were not its own. The matrix told such a
+  block by the name `off` alone. `noparity` is the same absence under
+  another code, the reader checks neither, and `ztest` makes datasets
+  of it; on the first push whose pool put an encrypted block of one
+  under the damage, the block's refusal — "MAC does not verify" — was
+  judged a defect of the tool. The two names are one case now, for a
+  block walked and for a volume dumped. What that refusal leaves open
+  is the tool's all the same: where no checksum tells a mirror's
+  copies apart the reader takes the first that reads, and it does not
+  go to the other when the first will not decrypt, though the MAC
+  could tell them apart.
 
 ### Added
 

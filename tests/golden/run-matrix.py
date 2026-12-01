@@ -1410,7 +1410,36 @@ UNCLEAN_VARIANTS = ("Decompress", "Crypt")
 # defect blames the reader for an absence ZFS was told to allow. The
 # walker prefixes every outcome with the checksum it used, so the two
 # cases are told apart by reading that prefix rather than by guessing.
-CHECKSUMLESS = re.compile(r"\boff(?: encrypted)?(?: gang)?: ERROR")
+#
+# The absence has two names. `noparity` is `off` under another code —
+# OpenZFS computes both with `abd_checksum_off`, and the reader checks
+# neither — and the `checksum` property's table holds it: `ztest`, which
+# sets the property to any value of that table, makes datasets of it
+# too. With `off` alone named here, a block of such a dataset that would
+# not decrypt under the damage was the tool's defect, on the first push
+# whose pool put one there.
+NO_CHECKSUM = ("off", "noparity")
+CHECKSUMLESS = re.compile(r"\b(?:%s)(?: encrypted)?(?: gang)?: ERROR" % "|".join(NO_CHECKSUM))
+
+
+def checksumless(line):
+    """Whether a line of the walker's is of a block nothing checked, by
+    the checksum the walker prefixes it with.
+
+    >>> checksumless("3  off: ERROR decompress: lz4: the block does not decode")
+    True
+    >>> checksumless("1  noparity encrypted: ERROR decrypt: MAC does not verify: wrong key or damaged data")
+    True
+    >>> checksumless("2  off encrypted gang: ERROR decrypt: MAC does not verify")
+    True
+    >>> checksumless("1  fletcher4 encrypted: ERROR decrypt: MAC does not verify")
+    False
+    >>> checksumless("1  sha256: ERROR decompress: lz4: the block does not decode")
+    False
+    >>> checksumless("7  noparity: NotChecked")
+    False
+    """
+    return bool(CHECKSUMLESS.search(line))
 
 
 # What the tool says when a member it was told belongs to the pool reads as
@@ -1637,7 +1666,7 @@ def silent_damage(oracle, manifest):
             if shape != "data":
                 continue
             name = oracle.a_dataset() if ds == "any" else ds if ds.startswith(oracle.pool + "/") else f"{oracle.pool}/{ds}"
-            if oracle.checksum_of(name) == "off":
+            if oracle.checksum_of(name) in NO_CHECKSUM:
                 return True
             continue
         spec = d.get("range", "0..")
@@ -1680,7 +1709,7 @@ def judge_dump(args, oracle, manifest, members, work, assume=(), extra=(), key_m
     def bytes_outcome(vol, out, stdout, sha):
         if sha256_file(out) == sha:
             return "ok"
-        if silent and oracle.checksum_of(vol) == "off" and unverified_blocks(stdout):
+        if silent and oracle.checksum_of(vol) in NO_CHECKSUM and unverified_blocks(stdout):
             return UNVERIFIED
         return "hash mismatch"
 
@@ -3315,7 +3344,7 @@ def judge_walk(args, oracle, members, work, assume=()):
     failures = [l.strip() for l in text.splitlines()
                 if re.search(r"ERROR|Mismatch|dnode:|locate:|objset \S+:", l)]
     unclean = [l for l in failures
-               if not CLEAN.search(l) and not CHECKSUMLESS.search(l)]
+               if not CLEAN.search(l) and not checksumless(l)]
     if unclean:
         outcomes["blocks"] = "; ".join(unclean[:3])
     elif failures:
