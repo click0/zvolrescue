@@ -1,0 +1,49 @@
+name: Incident
+description: A volume lost from a real pool, and how getting it back with zvolrescue went — whichever way it went.
+title: "Incident: "
+labels: ["incident"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `1.0.0` waits for three incidents on real pools, each with its outcome on record ([what counts as one](https://github.com/click0/zvolrescue/blob/main/docs/REALWORLD-TESTS.md#incidents)). One that went badly is worth as much here as one that went well.
+
+        **Name nothing.** No pool, dataset, host or person, no serial number, no device path. `tests/realworld/incident.sh` writes a record with none of them in it (`DIR/record.md`); everything else it leaves in `DIR` has names in it and stays with you.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - In the wild — the loss was nobody's plan
+        - Induced on a pool in real use — made on purpose, to something that could be lost
+    validations:
+      required: true
+  - type: textarea
+    id: record
+    attributes:
+      label: The record
+      description: "`DIR/record.md` as `incident.sh` wrote it, with its five lines for you filled in. Without the script: what docs/REALWORLD-TESTS.md lists under \"What a record holds\"."
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: vouches
+    attributes:
+      label: What vouches for the image
+      description: Something other than this tool — a hash of the volume taken through the kernel before the loss, the guest's filesystem check and boot, files compared with a backup, an application's own check. Or that nothing does yet.
+    validations:
+      required: true
+  - type: textarea
+    id: changed
+    attributes:
+      label: What the tool or its documents got wrong, or made hard
+      description: A defect, a message that misled, a step the documents did not have. For a run that ended in exit 2 from the script, or a crash, attach `DIR/out/` after reading it for names.
+  - type: checkboxes
+    id: leave
+    attributes:
+      label: Before it is sent
+      options:
+        - label: The pool is mine, or its owner has said this may be published.
+          required: true
+        - label: I have read what is above, and it names nothing.
+          required: true

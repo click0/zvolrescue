@@ -210,7 +210,7 @@ Specified in [docs/COMPANIONS.md](docs/COMPANIONS.md).
 | 3 — Forensics | Encrypted datasets; companion tools `zvoltimeline`, `zvolcarve`, `zvolreport` | shipped |
 | 4 — Filesystems | Companion tool `zvolfiles`: object dumps, then ZPL file-level recovery | shipped (`v0.8.5` closed the functional rows) |
 | 0.9.x — Validation and packaging | the audit (dependency graph, import tables, fuzzing, Miri, signed releases), the real-kernel matrix on Ubuntu, Debian, FreeBSD and mfsBSD and on a machine of your own over ssh, a port, a `.deb` and a PKGBUILD, the golden image and the damage matrix over it | `v0.9.9`, see the [CHANGELOG](CHANGELOG.md) |
-| 1.0.0 | what no CI can supply: three real-world incidents with documented outcomes ([REALWORLD-TESTS](docs/REALWORLD-TESTS.md)) | waiting on them |
+| 1.0.0 | what no CI can supply: three real-world incidents with documented outcomes ([REALWORLD-TESTS](docs/REALWORLD-TESTS.md#incidents): what counts as one, and the script that takes one down) | 0 of 3 recorded |
 | Later | TUI, `zfs send` stream output, guest-filesystem carving plugins, the port in the FreeBSD ports tree and the PKGBUILD in the AUR, `raidz_expansion` read rather than refused | not started |
 
 Details, requirements and acceptance criteria: [docs/SPEC.md](docs/SPEC.md).

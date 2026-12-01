@@ -729,7 +729,9 @@ uberblock is read through a layout given by hand (F-65) with its
 order not known; it lists a dnode found in two copies of its block
 once, and a report names the run of each extraction (R-02).
 `1.0.0` is the full release, and waits for what no CI can supply: three real-world incidents with
-documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md)). The
+documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents)
+says what counts as one, what its record holds and how one is taken
+down; none is recorded yet). The
 packaging it also waited for — a FreeBSD port, a `.deb`, an AUR
 PKGBUILD, a manual page for every program — is built and installed in
 CI on every push (E4), with the submission of the port to the ports tree

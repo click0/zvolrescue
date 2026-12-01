@@ -5,7 +5,9 @@
 What has to be run on real systems before `zvolrescue` is trusted on a
 customer's disks. CI covers synthetic fixtures and userland pools from
 `ztest`; everything below needs a machine (or VM) with a real kernel ZFS,
-real block devices and the distribution's own `zdb`.
+real block devices and the distribution's own `zdb`. And then what no
+matrix supplies, which `1.0.0` waits for: [incidents](#incidents) on
+pools nobody made for a test.
 
 Status legend: ☐ not run · ◐ partial · ☑ passed · ✗ failed (link the issue).
 
@@ -144,6 +146,18 @@ How to run: **Actions → Real-world (kernel ZFS) → Run workflow** with `only:
 
 The satellites (G6): `only: satellites` builds all eight in the `satellites` jobs of the same workflow, a job each (`only: sat-spare sat-slog` builds those named), on the `ubuntu-26.04` runner's kernel: `build-satellite.sh /var/tmp/sat <name>` makes the pool `sat-<name>` and its oracle with the code the golden image's builder uses (`tests/golden/lib-build.sh`), the manifests of `zvolrescue-testdata` that name it are run over it — those that name no pool are not run against a satellite — and it is uploaded as `golden-sat-<name>-v1` for `publish-golden.yml`, which publishes it as the release `sat-<name>-v1` with its oracle under `oracle/sat-<name>/` and its `IMAGE.md` beside its report. By hand: `tests/golden/build-satellite.sh OUT <name>` as root on a real kernel, then `run-matrix.py` as for the golden image.
 
+### H. The incident path, rehearsed
+
+What an incident is taken down with (`tests/realworld/incident.sh`,
+[Incidents](#incidents)), run on a pool made for the run. A rehearsal:
+it shows the path works where it will be needed, and is not counted
+there.
+
+| # | Scenario | Pass criterion |
+|---|---|---|
+| H1 | `incident.sh before` on a volume of an imported pool, `zfs destroy`, export, `incident.sh after` on the members | the script exits 0 with the image bit-exact against the hash `before` took through the kernel — or partial and counted, where the export's own TXGs reused a block (as D1); the record has every row the script fills, and names neither the pool, a member nor the directory |
+| H2 | the same, the pool left imported and written to while `incident.sh after -l` reads its members — a root pool cannot be exported | as H1; the record says the pool was imported and in use, and which members changed under the read |
+
 ## Running on Debian with zfs-dkms and loop devices
 
 The cheapest environment with a real kernel ZFS, and the first one to
@@ -241,6 +255,8 @@ What each scenario becomes on loop devices:
 | D7 | `dump -r` of the eight C1 volumes | eight images named after their datasets plus `manifest.json`; every hash matches |
 | D8 | `--hash md5,sha1` | the three digests equal `sha256sum`, `sha1sum`, `md5sum` of the image |
 | F7 | `dm-error` over 8 sectors at the first data block of a volume (its DVA from `zdb -dddddd`, plus the 4 MiB of labels) under one mirror member | exit 7 and `MEDIUM INCIDENT … (LBA n, …)`; the evidence record carries the incident with `stopped: true`; `--device-may-fail` heals from the other member, hash matches, one incident not stopped; `strace` shows no address on the device read twice |
+| H1 | a mirror with `compression=lz4`, a 64 MiB volume two levels down hashed by `incident.sh before`, destroyed, the pool exported; on mfsBSD the same on its two raw disks, with `/bin/sh` and the base system (`mfsbsd.sh`) | `incident.sh after` exits 0 with the verdict bit-exact (or partial, counted); the record's five lines for the operator are the only ones unfilled; the pool's name, the members' and the work directory's are not in it |
+| H2 | the same pool before its export: `incident.sh after -l` while another volume of it is written to and synced six times | as H1; `Members` says the pool was imported and in use |
 | R | `zvolreport build` over every run's evidence, then `verify` | verifies |
 
 The row it prints (`WORKDIR/row.md`) goes into Results below; the
@@ -307,7 +323,7 @@ echo 'ci ALL=(root) NOPASSWD: /usr/local/sbin/zvolrescue-gate' > /etc/sudoers.d/
 ```
 
 The gate answers five requests — `probe` (what the machine is), `put`
-(one of the four files the workflow ships, into
+(one of the six files the workflow ships, into
 `/var/tmp/zvolrescue-ci/in`), `run matrix` or `run mfsbsd D0 D1`,
 `record` (the run's record without its images) and `clean` — and
 refuses everything else. The last three need root, which is what the
@@ -363,6 +379,149 @@ with the same requests.
   a self-hosted runner inside the network, named by the `runner` input
   — the runner is then the bastion, and `SSH_HOST` is the machine's
   address on the LAN.
+
+## Incidents
+
+Everything above is a test: the pool was made for it, the damage was
+chosen, and the right answer was written down first. `1.0.0` waits for
+the other thing (SPEC §10): **three incidents on real pools, each with
+its outcome on record here.** Recorded so far: **0 of 3.**
+
+### What counts as one
+
+An incident is a volume or a filesystem that could not be had from its
+pool by ZFS's own means — destroyed, or in a pool that does not import,
+or behind labels and members that are gone (UC-1 to UC-4 of SPEC §4) —
+where the pool is a real one: made for use and used, on hardware, by a
+kernel ZFS, with no part of it built for the run. Two kinds count, and
+a record says which it is.
+
+* **In the wild.** The loss was nobody's plan. No reading of the volume
+  from before it exists, so what vouches for the image is something
+  other than this tool: the guest's own filesystem check and its boot,
+  files compared with a backup, an application's consistency check.
+* **Induced on a pool in real use.** The pool is a real one, and the
+  loss is made on purpose to something in it that can be lost — the
+  disk of a retired VM, a copy of a live one — after the volume has been
+  read once through the kernel. The cause is chosen. The pool's years,
+  its layout, its fragmentation, its hardware and its size are not, and
+  those are what no test supplies. The reading taken before is the
+  oracle, by the matrix's own rule: from OpenZFS, never from this tool.
+
+What does not count: a pool made for the run, whatever it is made on.
+Every scenario above is one, the golden image is one, and H1 and H2
+are rehearsals of this very path. Nor does a second volume of a pool
+already counted: three incidents are three pools.
+
+An incident on disks also answers the rows of E and F its hardware is
+an instance of — a drive's sector sizes, a controller, a read rate.
+Its row goes into Results like any other run's.
+
+### An outcome that counts
+
+One the tool promises, in the categories of G: the image whole, and
+vouched for; or partial, with every lost block zeroed and counted
+(exit 4) and the rest vouched for; or refused, with a reason that is
+true (exit 3: the blocks were reused, the feature is not read). An
+outcome it does not promise — a wrong image with nothing said, a crash,
+a hang, a member written to — is a defect. It is recorded as one and
+fixed, and the incident counts once the fixed build has been run over
+the same members, or images of them, and ended as promised. An
+incident is not left out for having gone badly: finding that out is
+what the wait is for (SPEC D-11).
+
+### What a record holds
+
+A section under [Recorded](#recorded), in both languages:
+
+* the date, the kind, the use case;
+* what happened: the cause, what the pool went on doing between the
+  loss and the last write to it, who ran the rescue;
+* the host — system, kernel, OpenZFS; the pool — when it was made and
+  by what, its layout and `ashift`, how full and how fragmented, the
+  features active; the disks — size, sector sizes, kind, model;
+* the volume: size, block size, compression, encryption, snapshots;
+* the rescue system, what was read (disks or images of them), the
+  tool's version and build;
+* what the tool found and did: the pool's state, the TXG window, when
+  the volume was last there, the dump's exit status and counts, the
+  time it took;
+* the outcome, and what vouches for it;
+* that the members were not written to;
+* the SHA-256 of the `report.json` that `zvolreport` built of the run.
+  The report stays with whoever ran it; the record can be held to it
+  later without the evidence being published;
+* what the incident changed: what the tool or its documents got wrong
+  or made hard, and the commits that answered it.
+
+A record never holds the name of a pool, a dataset, a host or a
+person, a serial number, a device path or an address, unless whoever
+owns them has said in writing that it may. A customer's incident is
+recorded as hardware and numbers, not as the customer.
+
+### Taking one down
+
+`tests/realworld/incident.sh` does the part that is the same every
+time, and writes the record's rows with the names left out. It needs
+`/bin/sh` and the base system, which is all mfsBSD has. It reads, and
+does nothing else to a pool: what makes the incident is typed by the
+operator or done by the world.
+
+Induced, on a host with a volume that can be lost:
+
+```
+# 1. On the host, the guest stopped: the volume read once through the
+#    kernel, with the pool's age and features and the disks under it.
+sh incident.sh before -o /root/incident tank/vm/disk0
+
+# 2. The loss. Yours to type; the script never does.
+zfs destroy tank/vm/disk0
+
+# 3. The pool out of service: exported, or the host shut down and
+#    booted from a rescue system (mfsBSD, a live Linux) that has the
+#    static binaries and what step 1 wrote.
+zpool export tank
+
+# 4. The rescue: scan, the volume's history, the dump, the report, the
+#    record. -o is on another disk than the pool's, with room for the
+#    image; -B is where the binaries are.
+sh incident.sh after -o /mnt/other/incident -b /root/incident -B /root/bin \
+    tank/vm/disk0 /dev/ada0p3 /dev/ada1p3
+```
+
+A root pool cannot be exported, and its host may have to stay up. The
+members are then read while the pool is imported, and `-l` says so:
+blocks the pool reuses meanwhile come out zeroed and counted, and the
+record says the pool was live. SPEC §4.1 still holds — every write
+after the loss is a chance taken.
+
+In the wild there is no step 1 and no step 2: `after` alone, once the
+pool is out of service, on the disks or on images of them (SPEC §4.1).
+Where a dump by name is not enough — a pool with no label left and
+`--hints`, carving with `zvolcarve` — run what is needed by hand with
+`--evidence-log DIR/evidence.jsonl`, then have the record written
+again: `sh incident.sh record DIR`.
+
+`DIR/record.md` is the record: the rows the script can fill, and five
+that are the operator's to write. Nothing in it names anything.
+Everything else in `DIR` — the image, the evidence log, the report,
+the tool's output — does, and stays where it is. Read the record
+before it leaves the machine; then send it as an issue (the *Incident*
+form) or as a pull request that adds it below.
+
+The script exits 0 when the run ended as the tool promises it may; 2
+when it did not — the image is not the volume as read before the loss
+and nothing said so, the tool crashed, a member changed under a read
+not declared live, the report does not check — and that is the defect
+to report, with `DIR/out/`; 1 when it could not do its work.
+
+The path is rehearsed on every kernel of the matrix (H1, H2) and on
+mfsBSD (H1), so that the first time it runs in earnest is not the
+first time it has run.
+
+### Recorded
+
+None yet.
 
 ## Format traps found on real pools
 

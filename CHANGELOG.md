@@ -468,6 +468,30 @@ tagged. `v0.7.1` is the release that carries those six.
   new example `mkdamaged`, so that the five programs can be run over it:
   9,776 runs of them over 400 inputs of its corpus ended in no panic and
   no hang.
+* **What `1.0.0` waits for is set out, and there is a way to do it.**
+  SPEC §10 said "three real-world incidents with documented outcomes",
+  and nothing said more: not what an incident is, not which outcomes
+  count, not what a record holds or where it goes — and the release
+  notes named another wait, the real-environment matrix. A gate nobody
+  can tell is passed is not one. REALWORLD-TESTS now has it under
+  "Incidents": a volume lost from a pool made for use and used, either
+  in the wild or induced on such a pool on purpose, after the volume
+  was read once through the kernel; three pools, not three volumes of
+  one; an outcome the tool promises — whole, or partial and counted, or
+  refused for a reason that is true — or else a defect, fixed, and the
+  fixed build run over the same members; a record of the hardware and
+  the numbers, and never a name. None is recorded: 0 of 3.
+  `tests/realworld/incident.sh` takes one down. `before` hashes the
+  volume through the kernel on the host; the operator types the loss;
+  `after`, on the rescue system, reads the members with the tools and
+  writes the record with the names left out, and `-l` is for a root
+  pool that stays imported. It only reads, and needs `/bin/sh` and the
+  base system. The path is rehearsed where it will be needed: H1 and H2
+  of the kernel matrix on Ubuntu, Debian and FreeBSD — H2 reads the
+  members of a pool still imported and written to, which nothing had
+  done — H1 on mfsBSD, and the script on a fixture on every push. A
+  rehearsal is on a pool made for it, and is not counted. An issue
+  form, *Incident*, is the way in for somebody else's.
 
 ### Changed
 

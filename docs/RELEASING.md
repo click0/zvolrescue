@@ -143,4 +143,6 @@ no pre-release suffix (a suffixed tag is still supported and is marked
 pre-release on GitHub). Patch versions are for fixes to a released minor.
 Until 1.0 the release notes carry the validation caveat automatically, and
 [REALWORLD-TESTS.md](REALWORLD-TESTS.md) says what a release was actually
-tried on. `1.0.0` waits for the real-environment matrix there.
+tried on. `1.0.0` waits for the three incidents recorded there
+(its section [Incidents](REALWORLD-TESTS.md#incidents)), as SPEC §10
+says, and not for a date.
