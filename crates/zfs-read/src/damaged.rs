@@ -5,11 +5,13 @@
 //! The first byte chooses the pool ([`POOLS`] of them: a mirror, a
 //! raidz2, a filesystem tree, a removed vdev, a checkpoint, two
 //! top-level vdevs of mirrors and of raidz, a deduplicated volume, a
-//! filesystem on raidz1, a volume no uberblock leads to, and volumes
-//! whose every block is there, compressed with lz4 and with gzip). Then come
-//! records of `site: u16, offset: u16, how: u8, bytes…`, each one change
-//! to one thing the build stores ([`fixture::mutating`]): a block before
-//! its checksum is taken, a label before it is sealed. The top four bits
+//! filesystem on raidz1, a volume no uberblock leads to, volumes whose
+//! every block is there, compressed with lz4 and with gzip, and a volume
+//! and a filesystem that went down with writes in their intent logs).
+//! Then come records of `site: u16, offset: u16, how: u8, bytes…`, each
+//! one change to one thing the build stores ([`fixture::mutating`]): a
+//! block before its checksum is taken, a label before it is sealed, a
+//! block of an intent log before the checksum it carries is. The top four bits
 //! of `how` are the number of bytes less one, bit 3 says the offset is
 //! in 8-byte words, the low three say what is done with them
 //! ([`Change::apply`]). An input of the one byte is the pool as built.
@@ -24,7 +26,7 @@ use crate::fixture::{self, mutating, Pool, Site};
 /// Member size: what the unit tests of the same fixtures use.
 pub const SIZE: u64 = 64 * LABEL_SIZE;
 /// How many pools there are to choose from.
-pub const POOLS: u8 = 12;
+pub const POOLS: u8 = 14;
 /// How many changes one input makes at most: a pool with more wrong
 /// with it than that reads as noise at the first block.
 pub const MAX_CHANGES: usize = 24;
@@ -80,7 +82,7 @@ pub fn build(n: u8) -> Vec<Vec<u8>> {
             )
             .0
         }
-        _ => {
+        11 => {
             fixture::dense_volume_members(
                 &mut Pool::raidz("tank", 0x424d, 9, 3, 1).txgs(&[(100, 1)]),
                 fixture::Dense {
@@ -91,6 +93,26 @@ pub fn build(n: u8) -> Vec<Vec<u8>> {
             )
             .0
         }
+        // The sample volume with a chain of three blocks in its intent
+        // log: writes of the transaction groups after the last synced.
+        12 => {
+            let mut pool = Pool::mirror("tank", 0x424e, 12).txgs(&txgs);
+            let mut members = vec![vec![0u8; SIZE as usize]; 2];
+            let mut a = fixture::Alloc::new(0x20_0000);
+            a.log_left = Some(103);
+            a.log_chain = true;
+            fixture::build_sample_mos(&mut pool, &mut members, &mut a);
+            for (i, m) in members.iter_mut().enumerate() {
+                pool.write_labels(i, m);
+            }
+            members
+        }
+        // And a filesystem with one write in its.
+        _ => fixture::zpl_members_damaged(
+            &mut Pool::mirror("tank", 0x424f, 12).txgs(&txgs),
+            SIZE,
+            fixture::ZplDamage::LogLeft,
+        ),
     }
 }
 
@@ -278,5 +300,70 @@ mod tests {
         let scan = scan_device(&MemSource::new(changed[0].clone())).unwrap();
         assert_eq!(scan.verified_labels(), 4);
         assert_eq!(build(0), members(&[0]).unwrap());
+    }
+
+    /// A change to a block of an intent log is under the checksum the
+    /// block carries: the chain is still walked to its end, and what the
+    /// change made of a record is what is counted. Made to the block as
+    /// the members hold it, it is a block that does not verify, which is
+    /// where a chain ends — and nothing behind that was reached.
+    #[test]
+    fn a_change_to_a_log_block_is_under_its_own_checksum() {
+        use crate::dsl;
+        use crate::pool::assemble;
+        use crate::zio::PoolReader;
+        use zvolrescue_io::BlockSource;
+
+        // The log pool's volume dataset, read at the pool's newest
+        // transaction group, and what its intent log holds.
+        let log_of = |members: Vec<Vec<u8>>| {
+            let sources: Vec<MemSource> = members.into_iter().map(MemSource::new).collect();
+            let scans: Vec<_> = sources.iter().map(|s| scan_device(s).ok()).collect();
+            let pool = assemble(&scans).into_iter().next().expect("a pool");
+            let devices: Vec<Option<&dyn BlockSource>> = sources
+                .iter()
+                .map(|s| Some(s as &dyn BlockSource))
+                .collect();
+            let reader = PoolReader::new(&pool, devices);
+            let candidates = dsl::txg_candidates(&reader, &scans, &pool, &[]);
+            let newest = candidates.last().expect("a transaction group");
+            let mos = dsl::open_mos_at(&reader, newest).expect("its MOS");
+            let tree = dsl::walk(&mos, &pool.name).expect("its datasets");
+            let ds = tree
+                .datasets
+                .iter()
+                .find(|d| d.name == "tank/vm/disk0")
+                .expect("the volume");
+            crate::zil::intent_log(&reader, ds, newest.ub.txg).expect("a log")
+        };
+        const LOG_POOL: u8 = 12;
+        let sites = sites_of(LOG_POOL);
+        let logs: Vec<usize> = (0..sites.len())
+            .filter(|i| matches!(sites[*i], Site::Log(_)))
+            .collect();
+        assert_eq!(logs.len(), 3, "{sites:?}");
+        let built = log_of(build(LOG_POOL));
+        assert_eq!((built.blocks, built.records), (3, 7), "{built:?}");
+        assert_eq!(built.txgs, Some((103, 104)), "{built:?}");
+        assert_eq!(built.cut_short, None);
+
+        // The transaction group of the first record of the first block:
+        // a word of the block, 184 bytes of chain header and two words
+        // of the record in. Stored as one byte, 0x70 for 103.
+        let site = (logs[0] as u16).to_le_bytes();
+        let at = (184u16 + 16).to_le_bytes();
+        let input = [LOG_POOL, site[0], site[1], at[0], at[1], 0x00, 0x70];
+        let changed = log_of(members(&input).unwrap());
+        assert_eq!((changed.blocks, changed.records), (3, 7), "{changed:?}");
+        assert_eq!(changed.txgs, Some((103, 112)), "{changed:?}");
+
+        // A length no record has, in the second block: the chain is cut
+        // there, and said to be.
+        let site = (logs[1] as u16).to_le_bytes();
+        let at = (184u16 + 8).to_le_bytes();
+        let input = [LOG_POOL, site[0], site[1], at[0], at[1], 0x00, 0x21];
+        let cut = log_of(members(&input).unwrap());
+        assert_eq!((cut.blocks, cut.records), (2, 3), "{cut:?}");
+        assert!(cut.cut_short.is_some(), "{cut:?}");
     }
 }

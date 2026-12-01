@@ -1731,15 +1731,16 @@ jobs:
           # metadata damaged under checksums that pass, read the way the
           # programs read one (`pool`); objects whose blocks are the
           # input (`objects`); an encrypted dataset's keys and blocks
-          # (`crypt`); and the text a run is given by hand — a ddrescue
-          # map, a layout in --hints, a time, a name (`text`). Each
-          # starts from well-formed instances (fuzz/seeds, written by the
-          # example `fuzz-seeds` and read back by the parser they feed)
-          # and runs under the address sanitizer for a bounded time; a
-          # panic — an overflow among them, which a release build does
-          # not check — an abort or a run past the time limit on one
-          # input fails the job with that input saved under
-          # fuzz/artifacts.
+          # (`crypt`); the text a run is given by hand — a ddrescue
+          # map, a layout in --hints, a time, a name (`text`); and one
+          # block of an intent log, made of the input and sealed after,
+          # since it is verified by a checksum it carries itself
+          # (`zil`). Each starts from well-formed instances (fuzz/seeds,
+          # written by the example `fuzz-seeds` and read back by the parser
+          # they feed) and runs under the address sanitizer for a bounded
+          # time; a panic — an overflow among them, which a release build
+          # does not check — an abort or a run past the time limit on one
+          # input fails the job with that input saved under fuzz/artifacts.
           cargo fuzz build
           fail=0
           for t in $(cargo fuzz list); do

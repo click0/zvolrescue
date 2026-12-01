@@ -153,3 +153,10 @@ path = "fuzz_targets/objects.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "zil"
+path = "fuzz_targets/zil.rs"
+test = false
+doc = false
+bench = false

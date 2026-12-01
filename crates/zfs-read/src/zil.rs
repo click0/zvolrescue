@@ -216,6 +216,15 @@ fn parse_block(raw: &[u8], bp: &BlkPtr) -> Option<LogBlock> {
     })
 }
 
+/// What one block of a log holds, as [`intent_log`] takes each block of
+/// a chain apart: how many records, and whether one of them was not a
+/// record a log holds. `None` when `raw` is not the block `bp` points
+/// at, which is how a chain ends. For a block in hand — a test's, a
+/// fuzz target's; a run reads its blocks from the pool.
+pub fn records_in(raw: &[u8], bp: &BlkPtr) -> Option<(usize, bool)> {
+    parse_block(raw, bp).map(|b| (b.records.len(), b.malformed))
+}
+
 /// Count what the intent log of `ds` holds, the dataset having been
 /// read at transaction group `read_txg`. `None` when the dataset has no
 /// log, or its object set does not read — which the caller's own read
@@ -448,13 +457,11 @@ pub mod encode {
             .collect()
     }
 
-    /// A log block as OpenZFS writes it: the chain header, the records,
-    /// and the checksum of it all with the pointer's in its place.
-    pub fn block(
-        bp: &[u8; blkptr::SIZE],
-        next: &[u8; blkptr::SIZE],
-        records: &[Vec<u8>],
-    ) -> Vec<u8> {
+    /// A log block before its checksum: the chain header and the
+    /// records. What a fixture shows to whatever is to damage it —
+    /// damage done after [`seal`] is a block that does not verify, which
+    /// is the end of a chain and reads as nothing.
+    pub fn unsealed(next: &[u8; blkptr::SIZE], records: &[Vec<u8>]) -> Vec<u8> {
         let mut raw = vec![0u8; MIN_BLOCK];
         raw[NEXT_AT..NEXT_AT + blkptr::SIZE].copy_from_slice(next);
         let mut at = CHAIN_SIZE;
@@ -464,14 +471,115 @@ pub mod encode {
         }
         raw[NUSED_AT..NUSED_AT + 8].copy_from_slice(&(at as u64).to_le_bytes());
         raw[MAGIC_AT..MAGIC_AT + 8].copy_from_slice(&ZEC_MAGIC.to_le_bytes());
-        // The pointer's checksum words stand where the block's own
-        // will: bytes 96..128 of a pointer.
-        raw[CKSUM_AT..CKSUM_AT + 32].copy_from_slice(&bp[96..128]);
-        let sum = fletcher4(&raw, Endian::Little);
-        for (i, w) in sum.iter().enumerate() {
-            raw[CKSUM_AT + i * 8..CKSUM_AT + i * 8 + 8].copy_from_slice(&w.to_le_bytes());
-        }
         raw
+    }
+
+    /// Seal `raw` as the block a pointer with the checksum words `seed`
+    /// points at: the checksum of what the block says it uses, in the
+    /// byte order `endian`, with the pointer's words in the place the
+    /// block's own are then kept.
+    pub fn seal(raw: &mut [u8], seed: [u64; 4], endian: Endian) {
+        let words = |w: [u64; 4]| -> Vec<u8> {
+            w.iter()
+                .flat_map(|x| match endian {
+                    Endian::Little => x.to_le_bytes(),
+                    Endian::Big => x.to_be_bytes(),
+                })
+                .collect()
+        };
+        if raw.len() < CHAIN_SIZE {
+            return;
+        }
+        raw[CKSUM_AT..CKSUM_AT + 32].copy_from_slice(&words(seed));
+        // As far as the block says it is used, by the 4 KiB: what the
+        // reader takes the checksum over. A block that says more than
+        // it has is not one, however it is sealed.
+        let covered = endian
+            .u64_at(raw, NUSED_AT)
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|n| n.checked_next_multiple_of(MIN_BLOCK))
+            .filter(|n| *n <= raw.len())
+            .unwrap_or(raw.len());
+        let sum = fletcher4(&raw[..covered], endian);
+        raw[CKSUM_AT..CKSUM_AT + 32].copy_from_slice(&words(sum));
+    }
+
+    /// A log block as OpenZFS writes it: the chain header, the records,
+    /// and the checksum of it all with the pointer's in its place.
+    pub fn block(
+        bp: &[u8; blkptr::SIZE],
+        next: &[u8; blkptr::SIZE],
+        records: &[Vec<u8>],
+    ) -> Vec<u8> {
+        let mut raw = unsealed(next, records);
+        seal(&mut raw, seed_of(bp), Endian::Little);
+        raw
+    }
+
+    /// The checksum words of a pointer written little-endian: its bytes
+    /// 96..128.
+    pub fn seed_of(bp: &[u8; blkptr::SIZE]) -> [u64; 4] {
+        std::array::from_fn(|i| {
+            u64::from_le_bytes(bp[96 + i * 8..104 + i * 8].try_into().expect("8 bytes"))
+        })
+    }
+
+    /// A log block, and the pointer to it, made of the bytes of a fuzz
+    /// input: the block the reader takes apart is whatever the input
+    /// says, under a checksum that passes.
+    ///
+    /// The first byte says how: bit 0, in big-endian; bit 1, left
+    /// unsealed; bit 2, the input lies over the whole block, its header
+    /// too, and not from where the records begin; bits 3 to 5, how many
+    /// 4 KiB more than one the block is; bit 6, the block says it is
+    /// used to its end, and not to where the input ends; bit 7, the
+    /// pointer to the next block is not this chain's next. The second
+    /// byte is the block's place in its chain. The rest is the block.
+    pub fn from_input(input: &[u8]) -> Option<(Vec<u8>, BlkPtr)> {
+        let [flags, seq, bytes @ ..] = input else {
+            return None;
+        };
+        let endian = if flags & 1 != 0 {
+            Endian::Big
+        } else {
+            Endian::Little
+        };
+        let put = |raw: &mut [u8], at: usize, word: u64| {
+            raw[at..at + 8].copy_from_slice(&match endian {
+                Endian::Little => word.to_le_bytes(),
+                Endian::Big => word.to_be_bytes(),
+            });
+        };
+        let len = MIN_BLOCK * (1 + usize::from(flags >> 3 & 7));
+        let seed = [0x1111, 0x2222, 77, u64::from(*seq)];
+        let pointer = |seed: [u64; 4], endian: Endian| {
+            Builder::new()
+                .dva(0, 0, 0x10000, len as u64, false)
+                .sizes(len as u64, len as u64)
+                .props(2, CHECKSUM_ZILOG2, 9, 0)
+                .births(0, 11, 1)
+                .cksum(seed)
+                .bytes(endian)
+        };
+        let mut next = seed;
+        next[3] += if flags & 0x80 != 0 { 2 } else { 1 };
+        let mut raw = vec![0u8; len];
+        raw[NEXT_AT..NEXT_AT + blkptr::SIZE].copy_from_slice(&pointer(next, endian));
+        put(&mut raw, MAGIC_AT, ZEC_MAGIC);
+        let at = if flags & 4 != 0 { 0 } else { CHAIN_SIZE };
+        let n = bytes.len().min(len - at);
+        let used = if flags & 0x40 != 0 {
+            len
+        } else {
+            (at + n).max(CHAIN_SIZE)
+        };
+        put(&mut raw, NUSED_AT, used as u64);
+        raw[at..at + n].copy_from_slice(&bytes[..n]);
+        if flags & 2 == 0 {
+            seal(&mut raw, seed, endian);
+        }
+        let bp = BlkPtr::parse(&pointer(seed, Endian::Little), Endian::Little).ok()?;
+        Some((raw, bp))
     }
 }
 
@@ -531,6 +639,54 @@ mod tests {
         // A next pointer that is not this chain's next.
         let stray = block(&bp, &pointer(7), &[]);
         assert!(parse_block(&stray, &bp).is_none());
+    }
+
+    /// What a fuzz input makes is a block under a checksum that passes,
+    /// in either byte order and of more than one size, so that what the
+    /// input says of its records is what the reader meets — and not a
+    /// block when the input says to leave it unsealed, or names a next
+    /// block that is not the chain's.
+    #[test]
+    fn an_input_is_a_block_under_a_checksum_that_passes() {
+        let write = record(TX_WRITE, 11, 1, &[8, 4096, 4096, 0]);
+        let input = |flags: u8, body: &[u8]| {
+            let mut i = vec![flags, 1];
+            i.extend_from_slice(body);
+            encode::from_input(&i).expect("a block")
+        };
+        let (raw, bp) = input(0, &write);
+        assert_eq!(raw.len(), MIN_BLOCK);
+        assert_eq!(records_in(&raw, &bp), Some((1, false)));
+        let parsed = parse_block(&raw, &bp).unwrap();
+        assert_eq!(parsed.records[0].object, Some(8));
+        assert_eq!(parsed.records[0].length, 4096);
+        // The same record in the other byte order.
+        let swapped: Vec<u8> = write
+            .chunks(8)
+            .flat_map(|w| w.iter().rev().copied().collect::<Vec<u8>>())
+            .collect();
+        let (raw, bp) = input(1, &swapped);
+        assert_eq!(parse_block(&raw, &bp).unwrap().records, parsed.records);
+        // Left unsealed, and with a next block that is not the chain's.
+        let (raw, bp) = input(2, &write);
+        assert_eq!(records_in(&raw, &bp), None);
+        let (raw, bp) = input(0x80, &write);
+        assert_eq!(records_in(&raw, &bp), None);
+        // Four times the size and used to its end: the write, and then
+        // zeros, which are a record of no length — not one a log holds.
+        let (raw, bp) = input(0x40 | 3 << 3, &write);
+        assert_eq!(raw.len(), 4 * MIN_BLOCK);
+        assert_eq!(records_in(&raw, &bp), Some((1, true)));
+        // Over the whole block, two bytes of it: the header stands.
+        let (raw, bp) = input(4, &[0, 0]);
+        assert_eq!(records_in(&raw, &bp), Some((0, false)));
+        // And over its magic, it is no block.
+        let (raw, bp) = input(4, &[0xa5; CHAIN_SIZE]);
+        assert_eq!(records_in(&raw, &bp), None);
+        assert!(encode::from_input(&[0]).is_none());
+        // A block of nothing but its header.
+        let (raw, bp) = encode::from_input(&[0, 9]).unwrap();
+        assert_eq!(records_in(&raw, &bp), Some((0, false)));
     }
 
     /// A chain of two blocks and the block after them never filled, on

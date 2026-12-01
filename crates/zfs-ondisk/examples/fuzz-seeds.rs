@@ -264,7 +264,7 @@ fn main() {
     // The pool target: the first byte is the pool, and nothing after it
     // is the pool as built. One with a change, to show the shape: site
     // 0, offset 0x10, store two bytes.
-    for n in 0..12u8 {
+    for n in 0..14u8 {
         put(out, "pool", &format!("pool-{n}"), &[n]);
     }
     put(
@@ -273,6 +273,70 @@ fn main() {
         "pool-0-one-change",
         &[0, 0, 0, 0x10, 0, 0x10, 0xff, 0xff],
     );
+
+    // One block of an intent log (`zil`): the first byte says how the
+    // block is made of the rest — its byte order, its size, whether it
+    // is sealed — the second its place in the chain, and what follows
+    // is its records: each a header of four words (kind, length,
+    // transaction group, sequence) and a body.
+    let record = |kind: u64, txg: u64, seq: u64, body: &[u64], big: bool| -> Vec<u8> {
+        [kind, 32 + 8 * body.len() as u64, txg, seq]
+            .iter()
+            .chain(body)
+            .flat_map(|w| {
+                if big {
+                    w.to_be_bytes()
+                } else {
+                    w.to_le_bytes()
+                }
+            })
+            .collect()
+    };
+    let seed = |flags: u8, seq: u8, records: &[Vec<u8>]| -> Vec<u8> {
+        let mut v = vec![flags, seq];
+        v.extend(records.iter().flatten());
+        v
+    };
+    const WRITE: u64 = 9;
+    const TRUNCATE: u64 = 10;
+    let write = record(WRITE, 11, 1, &[8, 0, 4096, 0], false);
+    put(
+        out,
+        "zil",
+        "one-write",
+        &seed(0, 1, std::slice::from_ref(&write)),
+    );
+    put(
+        out,
+        "zil",
+        "three-kinds",
+        &seed(
+            0,
+            1,
+            &[
+                write.clone(),
+                record(TRUNCATE, 11, 2, &[8, 8192, 4096], false),
+                // A create by a name matched without regard to case.
+                record(1 | 1 << 63, 12, 3, &[1, 9, 0o100644, 0, 0, 0], false),
+            ],
+        ),
+    );
+    put(
+        out,
+        "zil",
+        "big-endian",
+        &seed(1, 1, &[record(WRITE, 11, 1, &[8, 0, 4096, 0], true)]),
+    );
+    // Four times the least size, and said to be used to its end.
+    put(
+        out,
+        "zil",
+        "four-blocks-used",
+        &seed(0x40 | 3 << 3, 2, &[write]),
+    );
+    // Over the whole block, its header too: two bytes of its padding.
+    put(out, "zil", "whole-block", &[4, 1, 0, 0]);
+    put(out, "zil", "header-only", &[0, 9]);
 
     // The text a run is given, the first byte saying which: a ddrescue
     // map (0), a layout by hand whose members are named m0… (1), a time

@@ -38,18 +38,23 @@ pub enum Site {
     Config(u32),
     /// Uberblock slot `n` of a member's rings, before it is sealed.
     Uberblock(u32),
+    /// The n-th block of an intent log, before the checksum it carries
+    /// inside itself is taken: a log block is verified by that and by
+    /// nothing in a pointer.
+    Log(u32),
 }
 
 /// What [`mutating`] is given: shown a thing about to be stored, it may
 /// change its bytes.
 type Change = Box<dyn FnMut(Site, &mut [u8])>;
 
-/// The closure [`mutating`] runs a build under, and how many blocks and
-/// gang headers it has been shown.
+/// The closure [`mutating`] runs a build under, and how many blocks,
+/// gang headers and blocks of an intent log it has been shown.
 struct Mutator {
     change: Change,
     blocks: u32,
     gangs: u32,
+    logs: u32,
 }
 
 thread_local! {
@@ -72,6 +77,7 @@ pub fn mutating<R>(change: impl FnMut(Site, &mut [u8]) + 'static, build: impl Fn
             change: Box::new(change),
             blocks: 0,
             gangs: 0,
+            logs: 0,
         })
     });
     // Dropped on unwind too, so a build that panics under one closure
@@ -500,6 +506,9 @@ pub struct Alloc {
     /// that went down between a `fsync` and the sync of its transaction
     /// group holds ([`intent_log_left`]).
     pub log_left: Option<u64>,
+    /// That log as a chain of three blocks, with records of more kinds
+    /// than the one write.
+    pub log_chain: bool,
     /// The sample volume's name under `tank/vm`, where a fixture wants
     /// another than `disk0`. A name is whatever the pool says: one
     /// written by something other than ZFS may hold an escape sequence.
@@ -669,6 +678,7 @@ impl Alloc {
             dedup: false,
             born: None,
             log_left: None,
+            log_chain: false,
             volume_name: None,
             mos_features: Vec::new(),
             passphrase: None,
@@ -1121,26 +1131,60 @@ const ZH_LOG_AT: usize = 512 + 16;
 /// `TX_WRITE` of 4096 bytes to `object`, of transaction group `txg`, and
 /// the block after it never written — where a chain ends. Returns the
 /// head, for an object set's `zh_log` ([`with_log`]).
+///
+/// With [`Alloc::log_chain`] the chain is of three blocks and of more
+/// kinds of record: a write, a truncate and a create by a name matched
+/// without regard to case; a write of the second kind, a change of
+/// attributes and a record of a kind no log has; and a write of the
+/// transaction group after.
 pub fn intent_log_left(
     members: &mut [Vec<u8>],
     a: &mut Alloc,
     object: u64,
     txg: u64,
 ) -> [u8; blkptr::SIZE] {
-    use crate::zil::encode::{block, pointer, record, WRITE};
+    use crate::zil::encode::{pointer, record, seal, seed_of, unsealed, CI, TRUNCATE, WRITE};
     assert_eq!(a.layout, Layout::Mirror, "a log on a mirror");
+    let blocks: Vec<Vec<Vec<u8>>> = if a.log_chain {
+        vec![
+            vec![
+                record(WRITE, txg, 1, &[object, 0, 4096, 0]),
+                record(TRUNCATE, txg, 2, &[object, 8192, 4096]),
+                record(1 | CI, txg, 3, &[1, object + 1, 0o100644, 0, 0, 0]),
+            ],
+            vec![
+                record(20, txg, 4, &[object, 4096, 4096, 0, 0, 0]),
+                record(11, txg, 5, &[object, 3, 0o644, 0]),
+                record(99, txg, 6, &[7]),
+            ],
+            vec![record(WRITE, txg + 1, 7, &[object, 8192, 512, 0])],
+        ]
+    } else {
+        vec![vec![record(WRITE, txg, 1, &[object, 0, 4096, 0])]]
+    };
     let at = a.next;
-    a.next += 2 * 4096;
-    let (first, second) = (pointer(at, 1), pointer(at + 4096, 2));
-    let one = block(
-        &first,
-        &second,
-        &[record(WRITE, txg, 1, &[object, 0, 4096, 0])],
-    );
-    for m in a.mine(members) {
-        write_at_dva(m, at, &one);
+    let count = blocks.len() as u64;
+    // And the block after the last, allocated and never written.
+    a.next += (count + 1) * 4096;
+    let pointers: Vec<[u8; blkptr::SIZE]> =
+        (0..=count).map(|i| pointer(at + i * 4096, i + 1)).collect();
+    for (i, records) in blocks.iter().enumerate() {
+        // Shown before the checksum it carries is taken: a change made
+        // after is a block that is not of the chain, and its end.
+        let mut raw = unsealed(&pointers[i + 1], records);
+        shown(
+            |m| {
+                m.logs += 1;
+                Site::Log(m.logs - 1)
+            },
+            &mut raw,
+        );
+        seal(&mut raw, seed_of(&pointers[i]), Endian::Little);
+        for m in a.mine(members) {
+            write_at_dva(m, at + i as u64 * 4096, &raw);
+        }
     }
-    first
+    pointers[0]
 }
 
 /// `objset` with the intent log `a` was asked to leave ([`Alloc::log_left`])
