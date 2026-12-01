@@ -51,6 +51,13 @@ moment of tagging, and everything below follows from that:
    waits for the fix and a new check. The run's row in [REALWORLD-TESTS.md](REALWORLD-TESTS.md)
    goes in after the tag, since nothing lands on `main` between the
    check and the tag.
+   And say, to whoever is about to tag, where the wait for `1.0.0`
+   stands: how many of the three incidents are recorded
+   ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents), "Recorded so
+   far"), and that one takes a pool that has been in real use and a
+   volume in it that can be lost. The project has no such pool, and a
+   release is when that is said again; the release's notes say it too,
+   from the same line.
 3. Tag. From the web: **Releases → Draft a new release → Choose a tag →**
    type `vX.Y.Z` **→ Create new tag on publish**, target `main`, then
    publish — the tag is created on `main`'s head and the release workflow

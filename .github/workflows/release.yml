@@ -232,8 +232,17 @@ jobs:
             echo "**zvolrescue $tag** — read-only extraction of zvols from ZFS pools that no longer import: labels, uberblocks, mirror/RAIDZ/dRAID reconstruction, every checksum and compression, encrypted datasets with a key."
             echo
             # Every 0.x release carries the validation caveat; 1.0 drops it.
+            # And says where the wait for 1.0.0 stands: three incidents
+            # on real pools, counted in REALWORLD-TESTS. The project has
+            # no such pool of its own, so every release asks whoever
+            # reads it; CI holds the count's line to this shape.
+            incidents=$(grep -o 'Recorded so far: \*\*[0-9] of 3\.\*\*' docs/REALWORLD-TESTS.md | grep -o '[0-9] of 3' | head -n 1)
             case "$v" in
-              0.*) echo "> **0.x release.** Validated in CI against OpenZFS 2.2 *userland* pools (\`ztest\` + \`zdb\`) and on the environments listed in [docs/REALWORLD-TESTS.md](https://github.com/${GITHUB_REPOSITORY}/blob/$tag/docs/REALWORLD-TESTS.md); treat the output as evidence to verify, not as a finished recovery." ; echo ;;
+              0.*) test -n "$incidents" || { echo "::error::docs/REALWORLD-TESTS.md does not say how many incidents are recorded" >&2; exit 1; } ;;
+            esac
+            case "$v" in
+              0.*) echo "> **0.x release.** Validated in CI against OpenZFS 2.2 *userland* pools (\`ztest\` + \`zdb\`) and on the environments listed in [docs/REALWORLD-TESTS.md](https://github.com/${GITHUB_REPOSITORY}/blob/$tag/docs/REALWORLD-TESTS.md); treat the output as evidence to verify, not as a finished recovery." ; echo
+                   echo "> **\`1.0.0\` waits for three incidents on real pools, and $incidents are recorded.** One takes a pool that has been in real use and a volume in it that can be lost, and this project has neither. If you have them: [what counts as an incident, and the script that takes one down](https://github.com/${GITHUB_REPOSITORY}/blob/$tag/docs/REALWORLD-TESTS.md#incidents)." ; echo ;;
             esac
             echo "## Downloads"
             echo

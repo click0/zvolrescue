@@ -164,6 +164,22 @@ jobs:
           # And the two languages have the same shape, so one cannot
           # quietly file something the other does not.
           test "$(grep -c '^## ' CHANGELOG.md)" = "$(grep -c '^## ' CHANGELOG.uk.md)"
+      - name: Where the wait for 1.0.0 stands is said the same everywhere
+        run: |
+          # Three incidents on real pools, and a count of those recorded
+          # (docs/REALWORLD-TESTS.md, "Incidents"). Every release's notes
+          # quote the count from that line, so it keeps this shape; the
+          # other places that say it say the same; and there are as many
+          # records as it says.
+          n=$(grep -o 'Recorded so far: \*\*[0-9] of 3\.\*\*' docs/REALWORLD-TESTS.md | grep -o '[0-9] of 3' | cut -d' ' -f1)
+          test -n "$n" || { echo "::error::docs/REALWORLD-TESTS.md does not say 'Recorded so far: **N of 3.**'"; exit 1; }
+          grep -q "Записано: \*\*$n із 3\.\*\*" docs/REALWORLD-TESTS.uk.md || { echo "::error::REALWORLD-TESTS.uk.md does not say $n із 3"; exit 1; }
+          grep -q "| $n of 3 recorded |" README.md || { echo "::error::README.md's roadmap does not say $n of 3 recorded"; exit 1; }
+          grep -q "| записано $n із 3 |" README_UK.md || { echo "::error::README_UK.md's roadmap does not say $n із 3"; exit 1; }
+          for f in docs/REALWORLD-TESTS.md docs/REALWORLD-TESTS.uk.md; do
+            test "$(grep -c '^### I-[0-9]' "$f")" = "$n" || { echo "::error::$f says $n recorded and has $(grep -c '^### I-[0-9]' "$f") record(s)"; exit 1; }
+          done
+          grep -q 'Recorded so far' .github/workflows/release.yml
       - name: Every way a read can fail is classified (tests/golden)
         run: |
           # The damage matrix decides whether a failed block is the tool

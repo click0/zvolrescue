@@ -499,6 +499,14 @@ tagged. `v0.7.1` is the release that carries those six.
 
 ### Changed
 
+* **Every release says where the wait for `1.0.0` stands.** The three
+  incidents need a pool that has been in real use, and the project has
+  none; with nothing said, the wait would have gone on unnoticed. The
+  notes of every 0.x release now carry the count from REALWORLD-TESTS
+  ("0 of 3 are recorded") with what an incident takes and where the
+  script is, for whoever reads them and has such a pool; RELEASING.md
+  has it said before the tag; and CI holds the count to the README's
+  roadmap, to the Ukrainian text and to the number of records.
 * **The check before a release runs the matrix on the kernels too.**
   The full check was `only: published-held-out`: the published images
   and their manifests. The jobs that make pools on real kernels —
