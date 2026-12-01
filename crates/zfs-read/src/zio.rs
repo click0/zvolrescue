@@ -837,14 +837,52 @@ impl<'a> PoolReader<'a> {
     }
 
     /// Verify `raw` against `bp` with the pool salt when one is known.
+    ///
+    /// A pointer that names no checksum (`off`, `noparity`) says
+    /// nothing of its bytes, and the first copy to read is the block.
+    /// An encrypted block is told all the same: its MAC is in the
+    /// pointer, and with the dataset's keys in hand a copy opens under
+    /// it or is not the block. So the MAC is the check there. A copy
+    /// that opens is verified; one that does not is a mismatch like any
+    /// other, and the other side of a mirror, the other DVA or what
+    /// parity rebuilds is tried, as under a checksum — where the first
+    /// copy to read was taken, and the block refused when that one was
+    /// the damaged one. Without the keys nothing is known of it, as
+    /// before. The copy is opened again when the block is decrypted for
+    /// use: the cipher's work twice, for the blocks of a dataset
+    /// encrypted with its checksums off.
     pub fn verify(&self, bp: &BlkPtr, raw: &[u8]) -> Verify {
         let salt = self.salt.get();
         let crypt = bp.uses_crypt() && bp.object_type != ot::OBJSET;
-        let v = verify_block(bp.checksum, raw, bp.endian, &bp.cksum, salt.as_ref(), crypt);
+        let mut v = verify_block(bp.checksum, raw, bp.endian, &bp.cksum, salt.as_ref(), crypt);
+        if v == Verify::NotChecked && bp.is_encrypted() {
+            if let Some(keys) = self.keys.borrow().as_ref() {
+                match decrypt_block(keys, bp, raw) {
+                    Ok(_) => {
+                        trace!("zio", "    no checksum; the MAC verifies");
+                        v = Verify::Ok;
+                    }
+                    Err(CryptError::WrongKey) => {
+                        trace!("zio", "    no checksum; the MAC does not verify");
+                        v = Verify::Mismatch;
+                    }
+                    // A pointer the cipher was never run for — a suite
+                    // nobody has, an intent-log block — is as unchecked
+                    // as it was.
+                    Err(_) => {}
+                }
+            }
+        }
         if v == Verify::Mismatch {
             self.mismatches.set(self.mismatches.get() + 1);
         }
         v
+    }
+
+    /// Whether what tells a copy of `bp`'s block from another is its
+    /// MAC and not a checksum ([`PoolReader::verify`]).
+    fn told_by_its_mac(&self, bp: &BlkPtr) -> bool {
+        bp.checksum.checks_nothing() && bp.is_encrypted() && self.has_keys()
     }
 
     /// The error a leaf read failed with, as the reader carries it. A
@@ -2266,6 +2304,13 @@ impl<'a> PoolReader<'a> {
                     .iter()
                     .any(|a| matches!(a.result, Ok(Verify::Mismatch)))
                 {
+                    // Where the pointer names no checksum none failed:
+                    // what every copy failed was the MAC, and the
+                    // refusal says that, as it did when the first copy
+                    // was the only one tried.
+                    if self.told_by_its_mac(bp) {
+                        return Err(ReadError::Crypt(CryptError::WrongKey));
+                    }
                     return Err(ReadError::AllCopiesBad);
                 }
                 Err(e)
@@ -2475,6 +2520,174 @@ mod tests {
             .unwrap();
         assert_eq!(block.data, small);
         assert!(!block.unverified(), "the block above covers it");
+    }
+
+    /// The keys of a dataset and one block of it as ZFS stores one:
+    /// `len` bytes under AES-256-GCM at `offset` of vdev 0, the MAC in
+    /// the pointer, and the pointer naming checksum `cksum` with none
+    /// computed — as for `off` (2) and `noparity` (10). Returns the
+    /// keys, the plaintext, the ciphertext and the pointer.
+    fn encrypted_unchecked(
+        cksum: u8,
+        offset: u64,
+        len: usize,
+        asize: u64,
+    ) -> (DatasetKeys, Vec<u8>, Vec<u8>, BlkPtr) {
+        use aes_gcm::aead::{AeadInPlace, KeyInit};
+        let keys = DatasetKeys {
+            suite: 8,
+            key_guid: 1,
+            version: 1,
+            master: (0..32u8).collect(),
+            hmac: vec![0; 64],
+        };
+        let salt = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let (iv1, iv2) = (0x1111_2222_3333_4444u64, 0x5555_6666u32);
+        let mut iv = [0u8; 12];
+        iv[..8].copy_from_slice(&iv1.to_le_bytes());
+        iv[8..].copy_from_slice(&iv2.to_le_bytes());
+        let plain: Vec<u8> = (0..len as u32).map(|i| (i * 7 % 253) as u8).collect();
+        let mut ct = plain.clone();
+        let tag = aes_gcm::Aes256Gcm::new_from_slice(&crate::crypt::derive_block_key(&keys, &salt))
+            .unwrap()
+            .encrypt_in_place_detached((&iv).into(), &[], &mut ct)
+            .unwrap();
+        let mut raw = Builder::new()
+            .dva(0, 0, offset, asize, false)
+            .sizes(len as u64, len as u64)
+            .props(2, cksum, ot::ZVOL, 0)
+            .flags(true, false)
+            .births(100, 100, (u64::from(iv2) << 32) | 1)
+            .cksum([
+                0,
+                0,
+                u64::from_le_bytes(tag[..8].try_into().unwrap()),
+                u64::from_le_bytes(tag[8..].try_into().unwrap()),
+            ])
+            .bytes(Endian::Little);
+        // The salt and the first eight bytes of the IV, where the third
+        // DVA would be.
+        raw[4 * 8..5 * 8].copy_from_slice(&salt);
+        raw[5 * 8..6 * 8].copy_from_slice(&iv1.to_le_bytes());
+        let bp = BlkPtr::parse(&raw, Endian::Little).unwrap();
+        assert!(bp.is_encrypted());
+        (keys, plain, ct, bp)
+    }
+
+    /// An encrypted block whose pointer names no checksum is still told
+    /// from a copy that is not it: by its MAC, with the keys in hand.
+    /// The first side of a mirror to read was taken as the block, and
+    /// when that side was the damaged one the block was refused —
+    /// "MAC does not verify" — with the whole copy on the other side
+    /// never asked. Found by the damage matrix, on a pool `ztest` made
+    /// with a dataset of `checksum=noparity`.
+    #[test]
+    fn an_encrypted_block_with_no_checksum_is_told_from_its_copies_by_its_mac() {
+        for cksum in [2u8, 10] {
+            let (keys, plain, ct, bp) = encrypted_unchecked(cksum, 0x10000, 4096, 4096);
+            let pool = Pool::mirror("tank", 0x77, 12).txgs(&[(100, 1)]);
+            let mut m0 = pool.member_image(0, SIZE);
+            let mut m1 = pool.member_image(1, SIZE);
+            write_at_dva(&mut m0, 0x10000, &ct);
+            write_at_dva(&mut m1, 0x10000, &ct);
+            m0[(LABEL_START_SIZE + 0x10000) as usize + 7] ^= 0xff; // damage copy on member 0
+            let (sources, assembly) = reader_over(vec![Some(m0.clone()), Some(m1.clone())]);
+            let reader = PoolReader::new(&assembly, as_dyn(&sources));
+
+            // Without the keys nothing tells the copies apart, and
+            // nothing of the block is given.
+            assert!(
+                matches!(reader.read_block(&bp, false), Err(ReadError::Encrypted)),
+                "checksum {cksum}"
+            );
+
+            reader.set_keys(Some(keys.clone()));
+            let block = reader
+                .read_block(&bp, false)
+                .unwrap_or_else(|e| panic!("checksum {cksum}: {e}"));
+            assert_eq!(block.data, plain, "checksum {cksum}");
+            assert_eq!(block.verify, Verify::Ok);
+            assert!(!block.unverified(), "its MAC verified it");
+            assert_eq!(block.attempts.len(), 2);
+            assert_eq!(block.attempts[0].result, Ok(Verify::Mismatch));
+            assert_eq!(block.attempts[0].device, Some(0));
+            assert_eq!(block.attempts[1].result, Ok(Verify::Ok));
+            assert_eq!(block.attempts[1].device, Some(1));
+            assert_eq!(reader.mismatches(), 1);
+
+            // No copy left that is the block: refused, and in the MAC's
+            // words, since no checksum failed.
+            m1[(LABEL_START_SIZE + 0x10000) as usize + 9] ^= 0xff;
+            let (sources, assembly) = reader_over(vec![Some(m0), Some(m1)]);
+            let reader = PoolReader::new(&assembly, as_dyn(&sources));
+            reader.set_keys(Some(keys));
+            let e = reader.read_block(&bp, false).unwrap_err();
+            assert!(
+                matches!(e, ReadError::Crypt(CryptError::WrongKey)),
+                "checksum {cksum}: {e}"
+            );
+            assert_eq!(
+                e.to_string(),
+                "decrypt: MAC does not verify: wrong key or damaged data"
+            );
+        }
+    }
+
+    /// The same on a raidz: a data column that reads and is not the
+    /// block's is found by the MAC, and the block rebuilt from parity
+    /// as under a checksum. With no checksum the parity was never
+    /// tried.
+    #[test]
+    fn an_encrypted_raidz_block_with_no_checksum_is_rebuilt_under_its_mac() {
+        let a = striped_by_hand("raidz", 3, 1, None);
+        let offset = 0x2_0000u64;
+        let (keys, plain, ct, bp) = encrypted_unchecked(2, offset, 1024, 2048);
+        let m = raidz::map(offset, ct.len() as u64, 9, 3, 1);
+        let mut at = 0usize;
+        let cols: Vec<Vec<u8>> = m
+            .data()
+            .iter()
+            .map(|c| {
+                let col = ct[at..at + c.size as usize].to_vec();
+                at += c.size as usize;
+                col
+            })
+            .collect();
+        let parity = raidz::generate_parity(&cols, 1);
+        let placed: Vec<(raidz::Column, Vec<u8>)> = m
+            .parity()
+            .iter()
+            .cloned()
+            .zip(parity)
+            .chain(m.data().iter().cloned().zip(cols))
+            .collect();
+        let read = |damaged: &[u64]| {
+            let mut images = vec![vec![0u8; 5 << 20]; 3];
+            for (c, bytes) in &placed {
+                let mut bytes = bytes.clone();
+                if damaged.contains(&c.devidx) {
+                    bytes.iter_mut().for_each(|b| *b ^= 0xff);
+                }
+                crate::fixture::write_at_dva(&mut images[c.devidx as usize], c.offset, &bytes);
+            }
+            let sources: Vec<MemSource> = images.into_iter().map(MemSource::new).collect();
+            let devs: Vec<Option<&dyn BlockSource>> = sources
+                .iter()
+                .map(|s| Some(s as &dyn BlockSource))
+                .collect();
+            let reader = PoolReader::new(&a, devs);
+            reader.set_keys(Some(keys.clone()));
+            reader.read_block(&bp, false)
+        };
+        let (d0, d1) = (m.data()[0].devidx, m.data()[1].devidx);
+        for damaged in [vec![], vec![d0], vec![d1]] {
+            let block = read(&damaged).unwrap_or_else(|e| panic!("damaged {damaged:?}: {e}"));
+            assert_eq!(block.data, plain, "damaged {damaged:?}");
+            assert_eq!(block.verify, Verify::Ok, "damaged {damaged:?}");
+        }
+        // Two columns of a raidz1 gone wrong: past its parity.
+        let e = read(&[d0, d1]).unwrap_err();
+        assert!(matches!(e, ReadError::Crypt(CryptError::WrongKey)), "{e}");
     }
 
     #[test]

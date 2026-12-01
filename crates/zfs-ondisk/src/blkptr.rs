@@ -187,6 +187,13 @@ impl Checksum {
         )
     }
 
+    /// Whether the code names no checksum at all: `off`, and `noparity`,
+    /// which is `off` under another code (`abd_checksum_off` for both).
+    /// A block under either is checked by nothing its pointer computes.
+    pub fn checks_nothing(&self) -> bool {
+        matches!(self, Checksum::Off | Checksum::NoParity)
+    }
+
     /// Name as `zfs get checksum` would print it.
     pub fn name(&self) -> String {
         match self {

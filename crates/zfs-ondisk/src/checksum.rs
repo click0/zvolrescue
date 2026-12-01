@@ -348,7 +348,7 @@ pub fn verify_block(
 ) -> Verify {
     match kind {
         // `noparity` is `off` under another code (`abd_checksum_off`).
-        Checksum::Off | Checksum::NoParity => Verify::NotChecked,
+        k if k.checks_nothing() => Verify::NotChecked,
         _ => match compute_salted(kind, data, endian, salt) {
             Some(mut c) if crypt => {
                 let mut e = *expected;

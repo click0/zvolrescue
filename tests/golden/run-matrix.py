@@ -1418,6 +1418,10 @@ UNCLEAN_VARIANTS = ("Decompress", "Crypt")
 # too. With `off` alone named here, a block of such a dataset that would
 # not decrypt under the damage was the tool's defect, on the first push
 # whose pool put one there.
+#
+# An encrypted block of either is told by its MAC since then, every
+# copy tried as under a checksum; an error of one says that no copy
+# opened under it, which is refused like any block with no good copy.
 NO_CHECKSUM = ("off", "noparity")
 CHECKSUMLESS = re.compile(r"\b(?:%s)(?: encrypted)?(?: gang)?: ERROR" % "|".join(NO_CHECKSUM))
 

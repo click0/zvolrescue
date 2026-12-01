@@ -485,6 +485,10 @@ it, and such blocks are counted apart from the rest, on a line of the
 summary and as
 .Ql blocks_unverified
 in the record.
+An encrypted block is verified all the same: its MAC is in the
+pointer, and with the key the copy that opens under it is the block
+\(em the other side of a mirror or what parity rebuilds is tried for
+one that does not, and the block is counted with the verified.
 A hole is written as one and hashed as zeros, at the rate a hash
 goes; a volume that ends in a hole of a gibibyte or more \(em a thin
 one, mostly \(em is said to before the run begins, since no block is

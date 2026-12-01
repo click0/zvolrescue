@@ -27,17 +27,18 @@ intent log never applied, `multihost` — three of the feature sets of
 older OpenZFS, one made on FreeBSD, one of over 2,000 datasets and one
 with a 10 GiB volume. What that found is fixed: a pool read through
 `--hints` reads the gang headers OpenZFS 2.4 writes, `dump` and `list`
-end 4 when the newest TXG did not read and an older one was used, and
-`scan --hints` reports the pool the layout gives. The readers are
-fuzzed now, not only the parsers, over a pool whose metadata is damaged
-before its checksums are taken, and the four places that then gave a
-wrong answer give the right one or refuse. `list` reports the pool's
-features, a carve's index is held to its dnodes, the rounds that make a
-key of a passphrase are said and can be interrupted, and the tree says
-the Rust it needs, 1.87. And what `1.0.0` waits for is set out — what
-an incident is, what its record holds, a script that takes one down —
-and every release says where that wait stands: none of the three is
-recorded.
+end 4 when the newest TXG did not read and an older one was used,
+`scan --hints` reports the pool the layout gives, and an encrypted
+block with no checksum is told from its copies by its MAC. The readers
+are fuzzed now, not only the parsers, over a pool whose metadata is
+damaged before its checksums are taken, and the four places that then
+gave a wrong answer give the right one or refuse. `list` reports the
+pool's features, a carve's index is held to its dnodes, the rounds that
+make a key of a passphrase are said and can be interrupted, and the
+tree says the Rust it needs, 1.87. And what `1.0.0` waits for is set
+out — what an incident is, what its record holds, a script that takes
+one down — and every release says where that wait stands: none of the
+three is recorded.
 
 ### Fixed
 
@@ -194,6 +195,22 @@ recorded.
   went in. A message that is not a listing — an error that names a
   dataset — therefore still shows the two alike; the JSON holds every
   name itself, as it did.
+* **An encrypted block with no checksum is told from its copies by
+  its MAC.** A pointer that names no checksum — a dataset with
+  `checksum=off` — says nothing of its bytes, and the first copy to
+  read was taken for the block. Where the block was encrypted and that
+  copy was the damaged one, it was refused, "MAC does not verify", with
+  the whole copy on the other side of the mirror never asked. The MAC
+  is in the pointer, and with the key a copy opens under it or is not
+  the block: it is the check now. The other side of a mirror or of a
+  vdev under replacement, the other DVA, and what the parity of a raidz
+  or a dRAID rebuilds are tried as they are under a checksum; a block
+  that opens is counted with the verified, not among
+  `blocks_unverified`; and one that no copy opens is refused in the
+  words it was. Without the key nothing is known of such a block, as
+  before, and the pieces of a gang block are still each the first copy
+  to read. Found by the damage matrix, on a pool `ztest` made (the
+  next entry).
 * **The damage matrix knows a block with no checksum by both its
   names.** A block of a dataset with `checksum=off` that will not
   decompress or decrypt under damage is not the tool's defect: nothing
@@ -203,11 +220,9 @@ recorded.
   of it; on the first push whose pool put an encrypted block of one
   under the damage, the block's refusal — "MAC does not verify" — was
   judged a defect of the tool. The two names are one case now, for a
-  block walked and for a volume dumped. What that refusal leaves open
-  is the tool's all the same: where no checksum tells a mirror's
-  copies apart the reader takes the first that reads, and it does not
-  go to the other when the first will not decrypt, though the MAC
-  could tell them apart.
+  block walked and for a volume dumped. That the block was refused at
+  all, with a whole copy beside the damaged one, was the reader's, and
+  is the entry before this.
 
 ### Added
 
