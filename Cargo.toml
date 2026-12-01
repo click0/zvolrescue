@@ -48,7 +48,12 @@ pbkdf2 = { version = "0.12", default-features = false }
 sha1 = "0.10"
 # Z-09: `normalization` in path matching, as a fallback only (SPEC).
 unicode-normalization = "0.1"
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+# The signatures of zvolreport. Behind it come `sha2` and `digest` 0.11,
+# beside the 0.10 above; `sha2` 0.11 is held at 0.11.0 in Cargo.lock,
+# the last of them that builds with the Rust the rest of the tree needs
+# (`cargo update -p sha2@<later> --precise 0.11.0` after an update that
+# moves it).
+ed25519-dalek = { version = "3", default-features = false, features = ["signature", "zeroize"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -22,9 +22,8 @@ jobs:
       - name: The dependency graph — licences, advisories, banned crates (SPEC §8.3, N-07)
         # deny.toml: every licence in the tree is a permissive one on the
         # list (CDDL on `edonr` alone), no advisory stands against a
-        # crate but one recorded there with why it does not reach these
-        # builds, and no crate that exists to open a socket, run a
-        # program or load code is in the graph.
+        # crate, and no crate that exists to open a socket, run a program
+        # or load code is in the graph.
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check

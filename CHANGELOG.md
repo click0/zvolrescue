@@ -482,21 +482,23 @@ tagged. `v0.7.1` is the release that carries those six.
   have only those — is a step of the release procedure
   (`docs/RELEASING.md`, step 2) and runs only then.
 
-* **An advisory against the curve arithmetic under the signatures is on
-  record, with why it does not reach these builds.** RUSTSEC-2026-0620
-  is a fault in the AVX-512 backend of `curve25519-dalek`, which
-  `ed25519-dalek` 2 takes for the signatures `zvolreport` makes and
-  checks. The version in `Cargo.lock`, 4.1.3, compiles that backend only
-  when the compiler is a nightly one, and the releases, the FreeBSD
-  port, the AUR package and CI are built by stable, where the backend
-  does not exist: no binary that was released has it. `deny.toml` names
-  the advisory and says so, and the dependency check, which the advisory
-  had turned red, passes again. A build from source by a nightly
-  compiler, run on a processor with AVX-512 IFMA, would have the
-  backend; `RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'` leaves
-  it out. The fix is in `curve25519-dalek` 5.1.0, which only
-  `ed25519-dalek` 3 takes; the entry goes when the workspace moves to
-  it.
+* **The signatures are made and checked by `ed25519-dalek` 3.**
+  RUSTSEC-2026-0620 is a fault in the AVX-512 backend of
+  `curve25519-dalek`, the arithmetic under the signatures `zvolreport`
+  makes and checks: there a multiplication by a point of someone else's
+  choosing — a public key, when a signature is checked — could come out
+  wrong. The version the workspace had, 4.1.3 under `ed25519-dalek` 2,
+  compiles that backend only when the compiler is a nightly one, and the
+  releases, the FreeBSD port, the AUR package and CI are built by
+  stable: no binary that was released has it. The fix is in 5.1.0, which
+  only `ed25519-dalek` 3 takes, and the workspace has moved to it;
+  `deny.toml` records no advisory. A signature and a key are what they
+  were: of the same report under the same key the two builds write the
+  same signature, byte for byte, and each checks what the other signed.
+  Behind the new library come the RustCrypto crates of its generation —
+  `sha2` and `digest` 0.11, beside the 0.10 the rest of the workspace
+  hashes with — and `sha2` 0.11 is held at 0.11.0 in `Cargo.lock`: the
+  later ones ask for a newer Rust than the rest of the tree does.
 
 ## v0.9.18 — 2026-11-25
 
