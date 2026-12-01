@@ -41,6 +41,19 @@ jobs:
       - run: cargo test --all-targets
       - run: cargo build --release
       - run: ./target/release/zvolrescue --version
+      - name: The Rust the manifest says is enough, is (Cargo.toml rust-version)
+        run: |
+          # `rust-version` is a promise to whoever builds from source,
+          # and to the ports and packages that do: it said 1.85 while
+          # a crate in Cargo.lock needed 1.87, release after release,
+          # and nothing built with the version it named. The whole
+          # workspace, its tests and examples too, is checked with
+          # exactly that toolchain; a dependency that asks for more is
+          # refused here, by name, when it is taken.
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$msrv"
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          cargo +"$msrv" check --locked --workspace --all-targets
       - name: The manual pages name every subcommand and option, and parse clean
         run: |
           sudo apt-get install -y -qq --no-install-recommends mandoc

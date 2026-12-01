@@ -500,6 +500,16 @@ tagged. `v0.7.1` is the release that carries those six.
   hashes with — and `sha2` 0.11 is held at 0.11.0 in `Cargo.lock`: the
   later ones ask for a newer Rust than the rest of the tree does.
 
+* **The manifest says the Rust the tree needs: 1.87.** `rust-version`
+  said 1.85, and that has not been so for as long as `ruzstd` 0.9 has
+  been in `Cargo.lock`, which is since v0.9.7 at the least: the crate
+  uses what Rust 1.87 made stable, and a build by 1.85 or 1.86 was
+  refused, by cargo, in its name. Nothing built with the version the
+  field named, so nothing noticed. It says 1.87, and CI checks the whole
+  workspace — tests and examples too — with exactly that toolchain on
+  every push: a dependency that asks for more is refused there when it
+  is taken.
+
 ## v0.9.18 — 2026-11-25
 
 **A pool with no uberblock left is read at the headers the carver found.**

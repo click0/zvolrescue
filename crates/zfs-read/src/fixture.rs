@@ -590,7 +590,7 @@ impl Dense {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                let piece = if n % 16 == 0 {
+                let piece = if n.is_multiple_of(16) {
                     format!("[{blkid}:{n}] ").into_bytes()
                 } else {
                     words[(state % 8) as usize].to_vec()

@@ -398,7 +398,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 /// panic. And a pair such as `+f`, which is a number to a parser of
 /// numbers, is not two hex digits.
 pub fn from_hex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err("odd number of hex digits".into());
     }
     let digit = |b: u8| {

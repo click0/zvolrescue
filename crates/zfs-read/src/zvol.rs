@@ -580,7 +580,7 @@ pub fn extract_from(
         let at_tail = digests.clone();
         while rest > 0 {
             chunks = chunks.wrapping_add(1);
-            if chunks % 64 == 0 && stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            if chunks.is_multiple_of(64) && stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
                 trace!(
                     "zvol",
                     "interrupted while hashing the zeros after block {blocks_total}"

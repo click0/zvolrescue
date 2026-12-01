@@ -18,7 +18,10 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.9.18"
 edition = "2021"
-rust-version = "1.85"
+# The oldest Rust the workspace builds with, and CI checks it with that
+# one on every push: `ruzstd` 0.9 uses what 1.87 made stable. It said
+# 1.85 for as long as that crate has been here, checked by nothing.
+rust-version = "1.87"
 license = "BSD-3-Clause"
 repository = "https://github.com/click0/zvolrescue"
 authors = ["Vladyslav V. Prodan"]

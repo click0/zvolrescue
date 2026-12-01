@@ -163,7 +163,7 @@ fn path_bytes(p: &Path) -> Vec<u8> {
 
 /// A path from the hex of its bytes; `None` when it is not hex.
 pub fn path_from_hex(hex: &str) -> Option<PathBuf> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     let bytes: Option<Vec<u8>> = (0..hex.len())
