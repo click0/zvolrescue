@@ -495,6 +495,18 @@ tagged. `v0.7.1` is the release that carries those six.
 
 ### Changed
 
+* **The check before a release runs the matrix on the kernels too.**
+  The full check was `only: published-held-out`: the published images
+  and their manifests. The jobs that make pools on real kernels —
+  Ubuntu, Debian, FreeBSD, mfsBSD — were not in it, and so had not run
+  since v0.9.8, through ten releases. Run now, every scenario passed on
+  every kernel but one of the matrix's own: R, the report built of the
+  run and checked back, failed everywhere, because `zvolreport verify`
+  has since come to hold a report to evidence that is not where it is
+  looked for (exit 4), and the script removed F7's failing device
+  before it checked the report that names it. The report is now checked
+  while everything it names is still there. RELEASING.md's step 2 is
+  `only: published-held-out ubuntu debian freebsd mfsbsd`.
 * **The real-world workflow runs only by hand.** `realworld.yml` had a
   schedule, every Monday, that ran `golden-published` over the published
   images; it is gone, and every job of the workflow, that one too, runs

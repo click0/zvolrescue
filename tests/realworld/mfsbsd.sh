@@ -196,7 +196,13 @@ if [ -r "$INCIDENT" ]; then
         elif ! zfs destroy "$VOL" || ! zpool export "$POOL"; then verdict="the destroy or the export failed"
         else
             sync
-            sh "$INCIDENT" after -o "$WORK/incident" -b "$WORK/incident-before" -B "$(dirname "$ZR")" -c rehearsal "$VOL" "$D0" "$D1" > "$WORK/out/h1-after.log" 2>&1; hcode=$?
+            # The tools as a release names them, which is how they
+            # reach a rescue system.
+            mkdir -p "$WORK/bin"
+            for b in zvolrescue zvoltimeline zvolreport; do
+                [ ! -x "$(dirname "$ZR")/$b" ] || cp "$(dirname "$ZR")/$b" "$WORK/bin/$b-0.0.0-amd64-freebsd"
+            done
+            sh "$INCIDENT" after -o "$WORK/incident" -b "$WORK/incident-before" -B "$WORK/bin" -c rehearsal "$VOL" "$D0" "$D1" > "$WORK/out/h1-after.log" 2>&1; hcode=$?
             verdict=$(sed -n 's/^verdict: //p' "$WORK/incident/after.txt" 2>/dev/null)
         fi
     fi

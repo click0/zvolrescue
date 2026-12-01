@@ -27,8 +27,9 @@
 #           every member hashed before and after, the report built and
 #           checked, and the record written. Needs zvolrescue; with
 #           zvoltimeline and zvolreport beside it the record has their
-#           lines too. /bin/sh and the base system are enough — mfsBSD
-#           has no more. -l says the pool is imported and in use while
+#           lines too — in BINDIR under their plain names or as a
+#           release names them. /bin/sh and the base system are enough —
+#           mfsBSD has no more. -l says the pool is imported and in use while
 #           it is read (a root pool on a host that has to stay up): the
 #           members then change under the read, which the record says
 #           instead of the run failing for it, and blocks the pool
@@ -200,6 +201,31 @@ before() {
 }
 
 # ---------------------------------------------------------------- after
+# tool NAME: the program in $BIN, under its plain name or the one a
+# release gives it (zvolrescue-0.9.18-amd64-freebsd): the first that is
+# executable and runs on this machine.
+tool() {
+    if [ -x "$BIN/$1" ]; then echo "$BIN/$1"; return; fi
+    for f in "$BIN/$1"-*; do
+        if [ -f "$f" ] && [ -x "$f" ] && elf_for_here "$f" && "$f" --version >/dev/null 2>&1; then echo "$f"; return; fi
+    done
+    echo "$BIN/$1"
+}
+# An ELF for this system and this machine, by its header: a release has
+# a file for every platform, and one for another is not to be tried —
+# a shell handed a binary it cannot execute reads it as a script.
+elf_for_here() {
+    # shellcheck disable=SC2046
+    set -- $(dd if="$1" bs=1 count=20 2>/dev/null | od -An -tu1)
+    [ $# -ge 20 ] && [ "$1 $2 $3 $4" = "127 69 76 70" ] || return 1
+    abi=$8; shift 18; machine=$(( $1 + $2 * 256 ))
+    case $OS in FreeBSD) [ "$abi" = 9 ] || return 1 ;; *) [ "$abi" != 9 ] || return 1 ;; esac
+    case $(uname -m) in
+        x86_64|amd64) [ "$machine" = 62 ] ;;
+        aarch64|arm64) [ "$machine" = 183 ] ;;
+        *) true ;;
+    esac
+}
 # Hash of the first and last 4 MiB of a member: it was not written to.
 edges() {
     mib=$(( $(size_of "$1") / 1048576 ))
@@ -225,8 +251,8 @@ after() {
     VOLUME=$1; shift
     POOL=${VOLUME%%/*}
     [ $# -gt 0 ] || die "after: name the members to read"
-    ZR=$BIN/zvolrescue; ZT=$BIN/zvoltimeline; ZP=$BIN/zvolreport
-    [ -x "$ZR" ] || die "$ZR is not there to run (-B DIR names where the tools are)"
+    ZR=$(tool zvolrescue); ZT=$(tool zvoltimeline); ZP=$(tool zvolreport)
+    [ -x "$ZR" ] || die "no zvolrescue in $BIN that runs here (-B DIR names where the tools are; a release's file wants chmod +x)"
     mkdir -p "$DIR/out" || die "cannot make $DIR"
     [ ! -e "$DIR/after.txt" ] || die "$DIR/after.txt is there already: one volume to a directory"
     if [ -n "$FROM" ]; then

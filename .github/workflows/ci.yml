@@ -860,6 +860,16 @@ jobs:
           grep -q '^inputs: CHANGED under the read: member-1$' /tmp/inc/changed/after.txt
           dash $I after -l -o /tmp/inc/inuse -B /tmp/inc/shim tank/vm/disk0 /tmp/inc/live/member0.img /tmp/inc/live/member1.img > /dev/null 2>&1
           grep -q '^| Members | read while the pool was imported and in use; changed under the read: member-1 |$' /tmp/inc/inuse/record.md
+          # The tools as a release names them, beside one for another
+          # system: the script takes those that are for this machine,
+          # and does not try the other.
+          mkdir -p /tmp/inc/rel
+          for b in zvolrescue zvoltimeline zvolreport; do cp $B/$b /tmp/inc/rel/$b-0.0.0-x86_64-linux-musl; done
+          { printf '\177ELF\002\001\001\011'; head -c 8 /dev/zero; printf '\002\000\076\000'; echo 'touch /tmp/inc/tried'; } > /tmp/inc/rel/zvolrescue-0.0.0-amd64-freebsd
+          chmod +x /tmp/inc/rel/zvolrescue-0.0.0-amd64-freebsd
+          dash $I after -o /tmp/inc/named -B /tmp/inc/rel tank/vm/disk0 $F/member0.img $F/member1.img > /dev/null 2>&1
+          grep -q '^tools: zvolrescue [0-9.]*, zvoltimeline [0-9.]*, zvolreport [0-9.]*$' /tmp/inc/named/after.txt
+          test ! -e /tmp/inc/tried
           # The facts of a member: its size and kind, and no path.
           test "$(dash $I facts $F/member0.img | grep -c '^disk: image file, 67108864 bytes$')" = 1
       - name: The properties a dataset has set, user properties included (SPEC F-14)

@@ -35,14 +35,20 @@ moment of tagging, and everything below follows from that:
 2. Make sure CI is green on `main`, and that nothing has been pushed
    since the run that went green. Then run the full check on that same
    commit: **Actions → Real-world (kernel ZFS) → Run workflow** with
-   `only: published-held-out` — every published image, each with every
-   manifest that names it, the held-out ones (G4) too, and
-   `sat-scale-v1` and `sat-large-v1`, which have no others. It takes
-   about an hour, and this is the only time it runs: between releases
-   the published images are judged with `only: published`, by hand,
-   when the tool or the manifests change. A verdict outside its expected
-   category fails the job, and the release waits for the fix and a new
-   check. The run's row in [REALWORLD-TESTS.md](REALWORLD-TESTS.md)
+   `only: published-held-out ubuntu debian freebsd mfsbsd` — every
+   published image, each with every manifest that names it, the
+   held-out ones (G4) too, and `sat-scale-v1` and `sat-large-v1`, which
+   have no others; and the matrix on every kernel the workflow has
+   (A to D, F7, H and R on Ubuntu, Debian and FreeBSD, E3 and H1 on
+   mfsBSD). The kernels are part of the check: with only the images in
+   it, the matrix did not run from v0.9.9 to v0.9.18, and one of its
+   scenarios had failed for that long before anything said so. It takes
+   about an hour, and this is the only time it runs whole: between
+   releases the published images are judged with `only: published`, by
+   hand, when the tool or the manifests change, and the kernels with
+   `only: ubuntu debian freebsd mfsbsd` when the matrix's scripts do. A
+   verdict outside its expected category fails the job, and the release
+   waits for the fix and a new check. The run's row in [REALWORLD-TESTS.md](REALWORLD-TESTS.md)
    goes in after the tag, since nothing lands on `main` between the
    check and the tag.
 3. Tag. From the web: **Releases → Draft a new release → Choose a tag →**

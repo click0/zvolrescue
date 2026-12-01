@@ -602,6 +602,9 @@ newpool "${P}h" "$HM0 $HM1" -o ashift=12 -O compression=lz4 mirror "$HM0" "$HM1"
 zfs create -p -V 64M -b 16K "${P}h/vm/disk0"; fill "${P}h/vm/disk0" 40M
 zfs create -V 64M -b 16K "${P}h/vm/disk1"; fill "${P}h/vm/disk1" 8M
 zpool sync "${P}h"
+# The bytes as the kernel read them, not only their hash: a partial
+# image is held to them block by block, as D1's is.
+dd if="$(zdev "${P}h/vm/disk0")" of="$WORK/h-disk0.raw" bs=1M status=none
 H_BEFORE=""; H2_CODE=""
 if [ -r "$INCIDENT" ]; then
     if sh "$INCIDENT" before -o "$WORK/incident-before" "${P}h/vm/disk0" > "$WORK/out/h-before.log" 2>&1; then H_BEFORE=ok; else H_BEFORE=failed; fi
@@ -920,6 +923,25 @@ else result D8 FAIL "exit $code; $(tail -n 1 "$WORK/out/d8-assert.err" 2>/dev/nu
 # run ended as the tool promises it may; what is checked here besides is
 # the record — every row the script fills is filled, and nothing in it
 # names the pool, a member or this directory.
+# h_partial IMG COUNTED: the image is the volume as the kernel read it
+# with COUNTED blocks of it zeroed, and differs from it nowhere else.
+h_partial() {
+    python3 - "$1" "$WORK/h-disk0.raw" "$2" <<'PY'
+import sys
+img, ref, said = sys.argv[1], sys.argv[2], int(sys.argv[3])
+a = open(img, "rb").read(); b = open(ref, "rb").read()
+assert len(a) == len(b), f"the image is {len(a)} bytes, the volume {len(b)}"
+bs = 16384; lost = 0
+for off in range(0, len(b), bs):
+    x, y = a[off:off + bs], b[off:off + bs]
+    if x == y:
+        continue
+    assert not any(x), f"the block at {off} is neither the kernel's nor zeroed"
+    lost += 1
+assert lost == said, f"{lost} block(s) differ, {said} counted"
+print(f"{lost} of {len(b) // bs} blocks lost to the pool's own writes, each zeroed and counted, the rest the kernel's bytes")
+PY
+}
 h_check() { # h_check ID DIR EXIT
     hid=$1; hdir=$2; hcode=$3
     rec=$hdir/record.md
@@ -932,10 +954,17 @@ h_check() { # h_check ID DIR EXIT
     yours=$(grep -c 'yours to write' "$rec" 2>/dev/null)
     found=yes
     [ ! -x "$(dirname "$ZR")/zvoltimeline" ] || grep -q '^| Volume as found | destroyed at txg [0-9]' "$rec" 2>/dev/null || found=no
+    how=$(echo "$verdict" | cut -d: -f1)
+    case "$hcode:$verdict" in
+        0:partial*)
+            counted=$(sed -n 's/^blocks: .* \([0-9][0-9]*\) zeroed (unreadable).*/\1/p' "$hdir/after.txt")
+            if how=$(h_partial "$hdir/volume.img" "${counted:-0}" 2>"$WORK/out/$lower-partial.err"); then how="partial (exit 4): $how"
+            else result "$hid" FAIL "a partial image that is not the volume with its counted blocks zeroed: $(tail -n 1 "$WORK/out/$lower-partial.err")"; return; fi ;;
+    esac
     case "$hcode:$verdict" in
         0:bit-exact*|0:partial*)
             if [ -z "$leak" ] && [ "$yours" = 5 ] && [ "$found" = yes ] && ! grep -q '[?]' "$rec"; then
-                result "$hid" PASS "$(echo "$verdict" | cut -d: -f1); $(sed -n 's/^inputs: //p' "$hdir/after.txt"); the record names nothing and is filled but for the operator's five lines"
+                result "$hid" PASS "$how; $(sed -n 's/^inputs: //p' "$hdir/after.txt"); the record names nothing and is filled but for the operator's five lines"
             else result "$hid" FAIL "the record: names in it:${leak:- none}; lines left to the operator: $yours, wanted 5; the destroy found: $found"; fi ;;
         *) result "$hid" FAIL "incident.sh exit $hcode: ${verdict:-$(tail -n 1 "$WORK/out/$lower-after.log" 2>/dev/null)}" ;;
     esac
@@ -968,7 +997,6 @@ if [ -n "$f7_dva" ]; then
     else
         run f7-heal -f json dump "${P}m/f7" "$dev" "$M1" -o "$WORK/out/f7-heal.img" --device-may-fail; heal=$code
     fi
-    bad_dev_remove
     f7ok=1
     { [ "$stop" = 7 ] && grep -q "MEDIUM INCIDENT: $dev refused .* (LBA $bad, " "$WORK/out/f7-stop.log.err"; } || f7ok=0
     { [ "$heal" = 0 ] && [ "$(sha_of "$WORK/out/f7-heal.img")" = "${SHA[${P}m/f7]}" ]; } || f7ok=0
@@ -1015,6 +1043,19 @@ EOF
     else result F7 FAIL "stop exit $stop, heal exit $heal; $(tail -n 1 "$WORK/out/f7-check.txt")"; fi
 else result F7 FAIL "could not find the volume's first L0 block with zdb"; fi
 
+# The case file, checked back (D8's second half; COMPANIONS R-01…R-07).
+# Here and not at the end: no run after this one writes to the evidence
+# log, and the report is held to everything it names — F7's failing
+# device among it, which is this script's to remove. A report checked
+# after the device was gone had evidence that was not where it was
+# looked for, and `verify` says so with exit 4.
+if [ -x "$REPORT" ]; then
+    if "$REPORT" build "$EV" -o "$WORK/report.md" >/dev/null 2>"$WORK/out/report.err" && "$REPORT" verify "$WORK/report.md" >"$WORK/out/verify.txt" 2>&1; then
+        result R PASS "zvolreport build + verify over $(lines "$EV") records"
+    else result R FAIL "$(cat "$WORK/out/report.err" 2>/dev/null | tail -n 1) $(grep -E ' (FAIL|MISSING) ' "$WORK/out/verify.txt" 2>/dev/null | head -n 1) $(tail -n 1 "$WORK/out/verify.txt" 2>/dev/null)"; fi
+fi
+bad_dev_remove
+
 # A3: an unprivileged user with read access to the devices (a copy of the
 # binary it can reach, no evidence log it could not write)
 if ! id nobody >/dev/null 2>&1; then result A3 SKIP "no user nobody"
@@ -1047,13 +1088,6 @@ if [ -z "$changed" ]; then result G5 PASS "inputs unchanged"; else result G5 FAI
 if zpool import -d "$D4" -N "${P}4" >/dev/null 2>&1; then zpool export "${P}4"; d4import="zpool import still works (L2/L3)"; else d4import="zpool import fails"; fi
 if [ "$d4" = PASS ]; then result D4 PASS "L2/L3 used; dump matches; $d4import"
 else result D4 FAIL "scan or dump; $(tail -n 1 "$WORK/out/d4-assert.err" 2>/dev/null); $d4import"; fi
-
-# The case file, checked back (D8's second half; COMPANIONS R-01…R-07)
-if [ -x "$REPORT" ]; then
-    if "$REPORT" build "$EV" -o "$WORK/report.md" >/dev/null 2>"$WORK/out/report.err" && "$REPORT" verify "$WORK/report.md" >"$WORK/out/verify.txt" 2>&1; then
-        result R PASS "zvolreport build + verify over $(lines "$EV") records"
-    else result R FAIL "$(tail -n 1 "$WORK/out/verify.txt" "$WORK/out/report.err" 2>/dev/null | tail -n 1)"; fi
-fi
 
 # ================================================================ the row
 say "summary"
