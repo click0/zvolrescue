@@ -107,6 +107,51 @@ cleanup() {
     set +e
     zpool list -H -o name "$POOL" >/dev/null 2>&1 && zpool destroy "$POOL"
 }
+# What the disks still hold of a volume (H1), with the base system: no
+# python here. A block is on a mirror at its DVA's offset past the 4 MiB
+# of labels, on both disks.
+# h_copies LISTING DISK: of `zdb -dddddd`'s listing of the volume, a line
+# for each copy of each indirect block — its level, the byte it covers
+# from, where the copy lies, how long it is, and the SHA-256 of what
+# lies there now.
+h_copies() {
+    awk '$2 ~ /^L[1-9][0-9]*$/ {
+        size = ""
+        for (i = 3; i <= NF; i++) if ($i ~ /^[0-9a-f]+L\/[0-9a-f]+P$/) { size = $i; sub(/^.*\//, "", size); sub(/P$/, "", size) }
+        for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+:[0-9a-f]+:[0-9a-f]+$/) { split($i, d, ":"); print substr($2, 2), $1, d[2], size }
+    }' "$1" | while read -r level off at size; do
+        echo "$level $((0x$off)) $((0x$at)) $((0x$size)) $(dd if="$2" bs=512 skip=$(( (4194304 + 0x$at) / 512 )) count=$(( 0x$size / 512 )) 2>/dev/null | sha256 -q)"
+    done
+}
+# h_lost COPIES LISTING DISK RAW IMG: of the 16 KiB blocks IMG has zeroed,
+# how many lie behind an indirect block no copy of which holds what it
+# held, how many were overwritten where they lay, how many are neither —
+# still on the disk, pointers and all — and how many zdb did not list.
+h_lost() {
+    t=$WORK/h-lost; rm -rf "$t"; mkdir -p "$t"
+    : > "$t/alive"; : > "$t/all"; : > "$t/own"
+    while read -r level off at size was; do
+        echo "$level $off" >> "$t/all"
+        now=$(dd if="$3" bs=512 skip=$(( (4194304 + at) / 512 )) count=$(( size / 512 )) 2>/dev/null | sha256 -q)
+        [ "$now" != "$was" ] || echo "$level $off" >> "$t/alive"
+    done < "$1"
+    sort -u "$t/all" > "$t/all.s"; sort -u "$t/alive" > "$t/alive.s"
+    comm -23 "$t/all.s" "$t/alive.s" > "$t/dead"
+    cmp -l "$4" "$5" 2>/dev/null | awk 'BEGIN { last = -1 } { b = int(($1 - 1) / 16384); if (b != last) { print b; last = b } }' > "$t/zeroed"
+    awk -v dead="$t/dead" -v own="$t/own" '
+        BEGIN { n = 0; while ((getline l < dead) > 0) { split(l, f, " "); span = 16384; for (k = 0; k < f[1]; k++) span *= 1024; n++; from[n] = f[2]; to[n] = f[2] + span } }
+        { at = $1 * 16384; hit = 0; for (i = 1; i <= n; i++) if (at >= from[i] && at < to[i]) hit = 1; if (hit) b++; else print $1 > own }
+        END { print b + 0 }' "$t/zeroed" > "$t/behind"
+    awk '$2 == "L0" { for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+:[0-9a-f]+:[0-9a-f]+$/) { split($i, d, ":"); print $1, d[2]; break } }' "$2" > "$t/l0"
+    over=0; still=0; unlisted=0
+    while read -r b; do
+        at=$(awk -v o="$(printf '%x' $(( b * 16384 )))" '$1 == o { print $2; exit }' "$t/l0")
+        if [ -z "$at" ]; then unlisted=$((unlisted + 1)); continue; fi
+        dd if="$4" bs=16384 skip="$b" count=1 2>/dev/null > "$t/blk"
+        if dd if="$3" bs=512 skip=$(( (4194304 + 0x$at) / 512 )) count=32 2>/dev/null | cmp -s - "$t/blk"; then still=$((still + 1)); else over=$((over + 1)); fi
+    done < "$t/own"
+    echo "$(cat "$t/behind") $over $still $unlisted"
+}
 trap cleanup EXIT
 
 # ---------------------------------------------------------------- the pool
@@ -194,6 +239,11 @@ if [ -r "$INCIDENT" ]; then
         # The bytes as the kernel reads them, for a partial image to be
         # held to: no python here, so cmp and awk do it.
         dd if="$dev" of="$WORK/h-vol.raw" bs=1M 2>/dev/null
+        # And where zdb says every block of it lies, with what the copies
+        # of its indirect blocks hold now.
+        zpool sync "$POOL"
+        zdb -dddddd "$VOL" 1 > "$WORK/out/h-blocks.txt" 2>/dev/null
+        h_copies "$WORK/out/h-blocks.txt" "$D0" > "$WORK/h-copies.txt"
         if ! sh "$INCIDENT" before -o "$WORK/incident-before" "$VOL" > "$WORK/out/h-before.log" 2>&1; then
             verdict="incident.sh before: $(tail -n 1 "$WORK/out/h-before.log")"; zpool export "$POOL"
         elif ! zfs destroy "$VOL" || ! zpool export "$POOL"; then verdict="the destroy or the export failed"
@@ -222,7 +272,16 @@ if [ -r "$INCIDENT" ]; then
             counted=$(sed -n 's/^blocks: .* \([0-9][0-9]*\) zeroed (unreadable).*/\1/p' "$WORK/incident/after.txt")
             # shellcheck disable=SC2046
             set -- $(cmp -l "$WORK/h-vol.raw" "$WORK/incident/volume.img" 2>/dev/null | awk 'BEGIN { last = -1 } { if ($3 != 0) bad++; b = int(($1 - 1) / 16384); if (b != last) { n++; last = b } } END { print n + 0, bad + 0 }')
-            if [ "$1" = "${counted:-none}" ] && [ "$2" = 0 ]; then how="$how: $1 blocks zeroed and counted, the rest the kernel's bytes"
+            if [ "$1" = "${counted:-none}" ] && [ "$2" = 0 ]; then
+                how="$how: $1 blocks zeroed and counted, the rest the kernel's bytes"
+                # And every one of them a block the disks no longer hold.
+                if [ -s "$WORK/h-copies.txt" ]; then
+                    # shellcheck disable=SC2046
+                    set -- $(h_lost "$WORK/h-copies.txt" "$WORK/out/h-blocks.txt" "$D0" "$WORK/h-vol.raw" "$WORK/incident/volume.img")
+                    if [ "$3" = 0 ] && [ "$4" = 0 ]; then how="$how — $2 overwritten where they lay, $1 behind an indirect block overwritten in every copy — and no block the disks still hold given up"
+                    else hcode=wrong; verdict="$3 block(s) zeroed that the disks still hold whole, pointers and all; $4 that zdb did not list"; fi
+                else how="$how (zdb's listing of the volume was not read: not held to the disks)"
+                fi
             else hcode=wrong; verdict="a partial image that is not the volume with its $counted counted blocks zeroed: $1 block(s) differ, $2 byte(s) of them not zero"; fi ;;
     esac
     case "$hcode:$verdict" in
