@@ -22,9 +22,10 @@
 #
 # What it covers: E3 (the binary built on 15 runs here: version, scan,
 # list, and a dump whose hash is the kernel's), A1 and G5 (the disks
-# unchanged to the byte at both ends, the pool importable afterwards)
-# and R (zvolreport over the run's evidence, when it is beside the
-# binary).
+# unchanged to the byte at both ends, the pool importable afterwards),
+# R (zvolreport over the run's evidence, when it is beside the binary)
+# and H1 (the path an incident takes, rehearsed where a rescue happens:
+# incident.sh, when it is beside this script).
 set -u
 
 WORK=${1:?work directory}
@@ -175,6 +176,42 @@ if [ -x "$REPORT" ]; then
     if "$REPORT" build "$EV" -o "$WORK/report.md" >/dev/null 2>"$WORK/out/report.err" && "$REPORT" verify "$WORK/report.md" >"$WORK/out/verify.txt" 2>&1; then
         result R PASS "zvolreport build + verify over $(wc -l < "$EV" | tr -d ' ') records"
     else result R FAIL "$(tail -n 1 "$WORK/out/verify.txt" "$WORK/out/report.err" 2>/dev/null | tail -n 1)"; fi
+fi
+
+# ---------------------------------------------------------------- H1
+# An incident rehearsed on the rescue medium, with what it has and no
+# more: the volume read through the kernel, destroyed, the pool
+# exported, and incident.sh taking it from there (docs/REALWORLD-TESTS.md,
+# "Incidents"). A rehearsal: this pool was made for it.
+INCIDENT=$(dirname "$0")/incident.sh
+if [ -r "$INCIDENT" ]; then
+    say "H1: an incident rehearsed with /bin/sh and the base system"
+    rm -f "$WORK/vol.img"   # the tmpfs has room for one image at a time
+    hcode=""; verdict=""
+    if ! zpool import "$POOL" >/dev/null 2>"$WORK/out/h-import.err"; then verdict="the pool did not import: $(head -n 1 "$WORK/out/h-import.err")"
+    else
+        i=0; while [ ! -e "$dev" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+        if ! sh "$INCIDENT" before -o "$WORK/incident-before" "$VOL" > "$WORK/out/h-before.log" 2>&1; then
+            verdict="incident.sh before: $(tail -n 1 "$WORK/out/h-before.log")"; zpool export "$POOL"
+        elif ! zfs destroy "$VOL" || ! zpool export "$POOL"; then verdict="the destroy or the export failed"
+        else
+            sync
+            sh "$INCIDENT" after -o "$WORK/incident" -b "$WORK/incident-before" -B "$(dirname "$ZR")" -c rehearsal "$VOL" "$D0" "$D1" > "$WORK/out/h1-after.log" 2>&1; hcode=$?
+            verdict=$(sed -n 's/^verdict: //p' "$WORK/incident/after.txt" 2>/dev/null)
+        fi
+    fi
+    rec=$WORK/incident/record.md
+    cp "$rec" "$WORK/out/h1-record.txt" 2>/dev/null; cp "$WORK/incident/after.txt" "$WORK/out/h1-result.txt" 2>/dev/null
+    leak=""
+    for w in "$POOL" "$D0" "$D1" "$WORK"; do grep -qF -- "$w" "$rec" 2>/dev/null && leak="$leak $w"; done
+    yours=$(grep -c 'yours to write' "$rec" 2>/dev/null)
+    case "$hcode:$verdict" in
+        0:bit-exact*|0:partial*)
+            if [ -z "$leak" ] && [ "$yours" = 5 ] && ! grep -q '[?]' "$rec"; then
+                result H1 PASS "$(echo "$verdict" | cut -d: -f1); $(sed -n 's/^inputs: //p' "$WORK/incident/after.txt"); the record names nothing and is filled but for the operator's five lines"
+            else result H1 FAIL "the record: names in it:${leak:- none}; lines left to the operator: $yours, wanted 5"; fi ;;
+        *) result H1 FAIL "incident.sh exit ${hcode:-none}: ${verdict:-$(tail -n 1 "$WORK/out/h1-after.log" 2>/dev/null)}" ;;
+    esac
 fi
 
 # The pool is this script's to remove: import it back and destroy it, so

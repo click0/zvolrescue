@@ -812,6 +812,56 @@ jobs:
             echo "must fail"; exit 1; else test $? = 4; fi
           test "$(grep -c 'output    FAIL' broke)" = 3
           cd "$GITHUB_WORKSPACE"
+      - name: An incident taken down by the script, and a record that names nothing (tests/realworld/incident.sh)
+        run: |
+          # What an operator runs on a rescue system when a volume is
+          # gone (docs/REALWORLD-TESTS.md, "Incidents"): the script reads
+          # the members with the tools and writes the record that may
+          # leave the machine. Here on a fixture, under the two shells a
+          # system has for /bin/sh; its other half, the volume hashed
+          # through the kernel before the loss, runs on the real kernels
+          # of realworld.yml (H1, H2).
+          rm -rf /tmp/inc && mkdir -p /tmp/inc
+          cargo run -q -p zfs-read --example mkfixture -- /tmp/inc/fx mirror 12 > /dev/null
+          I=tests/realworld/incident.sh; B=$PWD/target/release; F=/tmp/inc/fx
+          ./target/release/zvolrescue -q dump tank/vm/disk0 $F/member0.img $F/member1.img -o /tmp/inc/known.img > /dev/null
+          known=$(sha256sum /tmp/inc/known.img | cut -d' ' -f1)
+          for shell in dash "bash --posix"; do
+            d=/tmp/inc/$(echo $shell | cut -d' ' -f1)
+            $shell $I after -o $d -B $B -c I-0 -s $known tank/vm/disk0 $F/member0.img $F/member1.img > $d.log
+            grep -q '^verdict: bit-exact' $d/after.txt
+            grep -q '^| Volume as found | destroyed at txg 4816230 (.*), last seen at txg 4816229 |$' $d/record.md
+            grep -q '^| Pool as found | .*mirror(2 of 2 member(s) read, ashift 12); verified TXGs 4816228..4816230 |$' $d/record.md
+            grep -q '^| Members | unchanged at both ends |$' $d/record.md
+            grep -q '^| Report | SHA-256 [0-9a-f]\{64\}; verify: 3 passed, 0 failed, 0 missing' $d/record.md
+            # Nothing that names the pool, a dataset, a member or the host.
+            if grep -E 'tank|member[01]\.img|/tmp/inc|fixture-host' $d/record.md; then echo "the record names something"; exit 1; fi
+          done
+          # A hash that is not the image's is not a recovery: exit 2.
+          if dash $I after -o /tmp/inc/wrong -B $B -s $(printf '%064d' 0) tank/vm/disk0 $F/member0.img $F/member1.img > /dev/null 2>&1; then echo "must say so"; exit 1; else test $? = 2; fi
+          grep -q '^verdict: MISMATCH' /tmp/inc/wrong/after.txt
+          # A volume no transaction group has: the refusal is an outcome.
+          dash $I after -o /tmp/inc/gone -B $B tank/vm/never $F/member0.img > /dev/null 2>&1
+          grep -q '^verdict: refused (exit 3): zvolrescue: dataset the volume not found' /tmp/inc/gone/after.txt
+          # One member of the mirror and no hash to compare with: said, not assumed.
+          dash $I after -o /tmp/inc/one -B $B tank/vm/disk0 $F/member1.img > /dev/null
+          grep -q "^verdict: recovered whole by the tool's account; not compared" /tmp/inc/one/after.txt
+          grep -q 'mirror(1 of 2 member(s) read' /tmp/inc/one/record.md
+          test "$(grep -c 'yours to write' /tmp/inc/one/record.md)" = 9
+          # A directory is one volume's.
+          if dash $I after -o /tmp/inc/one -B $B tank/vm/disk0 $F/member1.img 2>/dev/null; then echo "must refuse"; exit 1; else test $? = 1; fi
+          # A member written to under the read: the run is not one to stand on
+          # (exit 2), unless the pool is said to be in use (-l), and then the
+          # record says that.
+          mkdir -p /tmp/inc/shim && cp -r $F /tmp/inc/live
+          printf '#!/bin/sh\ncase " $* " in *" dump "*) head -c 16 /dev/urandom | dd of=%s bs=1 seek=100 conv=notrunc 2>/dev/null ;; esac\nexec %s "$@"\n' /tmp/inc/live/member0.img $B/zvolrescue > /tmp/inc/shim/zvolrescue
+          chmod +x /tmp/inc/shim/zvolrescue
+          if dash $I after -o /tmp/inc/changed -B /tmp/inc/shim tank/vm/disk0 /tmp/inc/live/member0.img /tmp/inc/live/member1.img > /dev/null 2>&1; then echo "must say so"; exit 1; else test $? = 2; fi
+          grep -q '^inputs: CHANGED under the read: member-1$' /tmp/inc/changed/after.txt
+          dash $I after -l -o /tmp/inc/inuse -B /tmp/inc/shim tank/vm/disk0 /tmp/inc/live/member0.img /tmp/inc/live/member1.img > /dev/null 2>&1
+          grep -q '^| Members | read while the pool was imported and in use; changed under the read: member-1 |$' /tmp/inc/inuse/record.md
+          # The facts of a member: its size and kind, and no path.
+          test "$(dash $I facts $F/member0.img | grep -c '^disk: image file, 67108864 bytes$')" = 1
       - name: The properties a dataset has set, user properties included (SPEC F-14)
         run: |
           # Only what was set on the dataset itself is on disk. A number

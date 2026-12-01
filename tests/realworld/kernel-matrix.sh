@@ -26,10 +26,12 @@
 # when every attempted scenario passed, 1 otherwise.
 #
 # What it covers: A1 A2 A3 B1 B2 B3 B4 B5 B6 B7 B8 B9 C1 C2 C3 C4 C5 C6
-# C7 C8 C9 C10 C11 C12 C13 D1 D2 D3 D4 D5 D6 D7 D8 F7 G5. C12 needs
+# C7 C8 C9 C10 C11 C12 C13 D1 D2 D3 D4 D5 D6 D7 D8 F7 G5 H1 H2. C12 needs
 # OpenZFS 2.3 (`raidz_expansion`) and C13 OpenZFS 2.4
 # (`dynamic_gang_header`); each is skipped with a note where its feature
-# does not exist. B7 is skipped when this zpool does not build dRAID. What a file-backed
+# does not exist. B7 is skipped when this zpool does not build dRAID. H1
+# and H2 rehearse the path an incident takes (incident.sh, beside this
+# script; skipped when it is not there). What a file-backed
 # device cannot give — E1, E2 (a disk's read rate), F1–F6 and F8–F10 (sector
 # sizes, controllers, bridges) — is not attempted and stays ☐.
 set -u
@@ -38,6 +40,9 @@ WORK=${1:?work directory}
 ZR=${2:-./target/release/zvolrescue}
 ZR=$(readlink -f "$ZR")
 REPORT=$(dirname "$ZR")/zvolreport
+# The script an incident on a real pool is taken down with; H1 and H2
+# rehearse it here, and are skipped when it did not travel with this one.
+INCIDENT=$(dirname "$(readlink -f "$0")")/incident.sh
 SEED=zvolrescue-realworld-2026
 P=zrw   # pool name prefix
 mkdir -p "$WORK/img" "$WORK/out"
@@ -585,6 +590,33 @@ if [ -n "$D5_SLOT" ]; then
 fi
 sync
 
+# ---- H1, H2: an incident rehearsed (docs/REALWORLD-TESTS.md, "Incidents").
+# What an operator does on a host: `incident.sh before` reads the volume
+# through the kernel, the destroy is typed, and the members are read
+# twice — at once, with the pool still imported and written to (H2: a
+# root pool cannot be exported), and after the export (H1). A rehearsal
+# and not an incident: this pool was made for it.
+say "pool: an incident rehearsed (H1, H2)"
+HM0=$(mkloop inc0 512M); HM1=$(mkloop inc1 512M)
+newpool "${P}h" "$HM0 $HM1" -o ashift=12 -O compression=lz4 mirror "$HM0" "$HM1"
+zfs create -p -V 64M -b 16K "${P}h/vm/disk0"; fill "${P}h/vm/disk0" 40M
+zfs create -V 64M -b 16K "${P}h/vm/disk1"; fill "${P}h/vm/disk1" 8M
+zpool sync "${P}h"
+H_BEFORE=""; H2_CODE=""
+if [ -r "$INCIDENT" ]; then
+    if sh "$INCIDENT" before -o "$WORK/incident-before" "${P}h/vm/disk0" > "$WORK/out/h-before.log" 2>&1; then H_BEFORE=ok; else H_BEFORE=failed; fi
+fi
+zfs destroy "${P}h/vm/disk0"
+zpool sync "${P}h"
+if [ "$H_BEFORE" = ok ]; then
+    # The pool goes on living under the read, as a host's does.
+    ( for i in 1 2 3 4 5 6; do fill "${P}h/vm/disk1" 1M $((8 + i)); zpool sync "${P}h"; sleep 1; done ) &
+    writer=$!
+    sh "$INCIDENT" after -l -o "$WORK/incident-live" -b "$WORK/incident-before" -B "$(dirname "$ZR")" -c rehearsal-live "${P}h/vm/disk0" "$HM0" "$HM1" > "$WORK/out/h2-after.log" 2>&1; H2_CODE=$?
+    wait "$writer"
+fi
+export_pool "${P}h"
+
 # Every device the tool will read: hashes of both ends, before (A1, G5).
 ALL_DEVS=$(cat "$DEVLIST")
 declare -A EDGE
@@ -884,6 +916,41 @@ else result D8 FAIL "exit $code; $(tail -n 1 "$WORK/out/d8-assert.err" 2>/dev/nu
 # offset is the DVA offset plus the 4 MiB the labels take): dm-error on
 # Linux, a failing gnop between two clean ones joined by gconcat on
 # FreeBSD.
+# H1, H2: the incident rehearsed. The script's own exit says whether the
+# run ended as the tool promises it may; what is checked here besides is
+# the record — every row the script fills is filled, and nothing in it
+# names the pool, a member or this directory.
+h_check() { # h_check ID DIR EXIT
+    hid=$1; hdir=$2; hcode=$3
+    rec=$hdir/record.md
+    lower=$(echo "$hid" | tr 'H' 'h')
+    # Into out/, which is what a run's record is collected from.
+    cp "$rec" "$WORK/out/$lower-record.txt" 2>/dev/null; cp "$hdir/after.txt" "$WORK/out/$lower-result.txt" 2>/dev/null
+    verdict=$(sed -n 's/^verdict: //p' "$hdir/after.txt" 2>/dev/null)
+    leak=""
+    for w in "${P}h" "$HM0" "$HM1" "$WORK"; do grep -qF -- "$w" "$rec" 2>/dev/null && leak="$leak $w"; done
+    yours=$(grep -c 'yours to write' "$rec" 2>/dev/null)
+    found=yes
+    [ ! -x "$(dirname "$ZR")/zvoltimeline" ] || grep -q '^| Volume as found | destroyed at txg [0-9]' "$rec" 2>/dev/null || found=no
+    case "$hcode:$verdict" in
+        0:bit-exact*|0:partial*)
+            if [ -z "$leak" ] && [ "$yours" = 5 ] && [ "$found" = yes ] && ! grep -q '[?]' "$rec"; then
+                result "$hid" PASS "$(echo "$verdict" | cut -d: -f1); $(sed -n 's/^inputs: //p' "$hdir/after.txt"); the record names nothing and is filled but for the operator's five lines"
+            else result "$hid" FAIL "the record: names in it:${leak:- none}; lines left to the operator: $yours, wanted 5; the destroy found: $found"; fi ;;
+        *) result "$hid" FAIL "incident.sh exit $hcode: ${verdict:-$(tail -n 1 "$WORK/out/$lower-after.log" 2>/dev/null)}" ;;
+    esac
+}
+if [ ! -r "$INCIDENT" ]; then
+    result H1 SKIP "incident.sh is not beside this script"; result H2 SKIP "incident.sh is not beside this script"
+elif [ "$H_BEFORE" != ok ]; then
+    result H1 FAIL "incident.sh before: $(tail -n 1 "$WORK/out/h-before.log" 2>/dev/null)"; result H2 FAIL "incident.sh before failed"
+else
+    say "H1: an incident rehearsed, the pool exported"
+    sh "$INCIDENT" after -o "$WORK/incident" -b "$WORK/incident-before" -B "$(dirname "$ZR")" -c rehearsal "${P}h/vm/disk0" "$HM0" "$HM1" > "$WORK/out/h1-after.log" 2>&1
+    h_check H1 "$WORK/incident" $?
+    h_check H2 "$WORK/incident-live" "$H2_CODE"
+fi
+
 say "F7: a range under $M0 that refuses every read"
 f7_dva=$(zdb -e -p "$WORK/img" -dddddd "${P}m/f7" 1 2>/dev/null | python3 -c '
 import re,sys

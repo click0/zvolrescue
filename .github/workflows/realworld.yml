@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release -p zvolrescue -p zvolreport
+      - run: cargo build --release -p zvolrescue -p zvolreport -p zvoltimeline
       - name: Kernel ZFS on the runner
         run: |
           sudo apt-get update -qq
@@ -88,6 +88,8 @@ jobs:
           cat /var/tmp/rw/row.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           echo >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat /var/tmp/rw/results.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # The incident rehearsed (H1), as incident.sh takes one down.
+          { echo; sudo cat /var/tmp/rw/out/h1-record.txt; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           exit "$code"
       - name: The record, whatever the verdict was
         if: always()
@@ -123,9 +125,10 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - name: Static binaries for the guest
         run: |
-          cargo build --release --target x86_64-unknown-linux-musl -p zvolrescue -p zvolreport
+          cargo build --release --target x86_64-unknown-linux-musl -p zvolrescue -p zvolreport -p zvoltimeline
           mkdir -p guest
-          cp target/x86_64-unknown-linux-musl/release/zvolrescue target/x86_64-unknown-linux-musl/release/zvolreport tests/realworld/kernel-matrix.sh guest/
+          for b in zvolrescue zvolreport zvoltimeline; do cp "target/x86_64-unknown-linux-musl/release/$b" guest/; done
+          cp tests/realworld/kernel-matrix.sh tests/realworld/incident.sh guest/
       - name: QEMU with KVM
         run: |
           sudo apt-get update -qq
@@ -184,9 +187,9 @@ jobs:
         run: |
           cd vm
           SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -p 2222"
-          scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -P 2222 ../guest/zvolrescue ../guest/zvolreport ../guest/kernel-matrix.sh debian@127.0.0.1:/var/tmp/
+          scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -P 2222 ../guest/zvolrescue ../guest/zvolreport ../guest/zvoltimeline ../guest/kernel-matrix.sh ../guest/incident.sh debian@127.0.0.1:/var/tmp/
           set +e
-          $SSH debian@127.0.0.1 'chmod +x /var/tmp/zvolrescue /var/tmp/zvolreport && sudo bash /var/tmp/kernel-matrix.sh /var/tmp/rw /var/tmp/zvolrescue' 2>&1 | tee run.log
+          $SSH debian@127.0.0.1 'chmod +x /var/tmp/zvolrescue /var/tmp/zvolreport /var/tmp/zvoltimeline && sudo bash /var/tmp/kernel-matrix.sh /var/tmp/rw /var/tmp/zvolrescue' 2>&1 | tee run.log
           code=${PIPESTATUS[0]}
           echo "exit=$code" >> "$GITHUB_OUTPUT"
           # The record, without the images.
@@ -199,6 +202,8 @@ jobs:
           cat record/row.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           echo >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat record/results.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # The incident rehearsed (H1), as incident.sh takes one down.
+          { echo; cat record/out/h1-record.txt; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           exit "$code"
       - name: The guest's console, when nothing else came back
         if: always()
@@ -236,7 +241,7 @@ jobs:
           run: |
             set +e
             freebsd-version -ku
-            cargo build --release -p zvolrescue -p zvolreport
+            cargo build --release -p zvolrescue -p zvolreport -p zvoltimeline
             { bash tests/realworld/kernel-matrix.sh /var/tmp/rw ./target/release/zvolrescue; echo $? > exit.txt; } 2>&1 | tee run.log
             mkdir -p record/out
             cp run.log exit.txt record/
@@ -252,6 +257,8 @@ jobs:
           cat record/row.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           echo >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat record/results.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # The incident rehearsed (H1), as incident.sh takes one down.
+          { echo; cat record/out/h1-record.txt; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           test "$(cat record/exit.txt 2>/dev/null)" = 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -280,9 +287,9 @@ jobs:
           prepare: pkg install -y rust
           run: |
             export RUSTFLAGS="-C target-feature=+crt-static"
-            cargo build --release --target x86_64-unknown-freebsd -p zvolrescue -p zvolreport
+            cargo build --release --target x86_64-unknown-freebsd -p zvolrescue -p zvolreport -p zvoltimeline
             mkdir -p guest
-            for b in zvolrescue zvolreport; do
+            for b in zvolrescue zvolreport zvoltimeline; do
               file "target/x86_64-unknown-freebsd/release/$b"
               file "target/x86_64-unknown-freebsd/release/$b" | grep -Eq 'statically linked|static-pie linked'
               cp "target/x86_64-unknown-freebsd/release/$b" guest/
@@ -325,8 +332,9 @@ jobs:
         run: |
           cd vm
           SSH="sshpass -p mfsroot ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -p 2223 root@127.0.0.1"
-          for f in zvolrescue zvolreport; do $SSH "cat > /tmp/$f && chmod +x /tmp/$f" < "../guest/$f"; done
+          for f in zvolrescue zvolreport zvoltimeline; do $SSH "cat > /tmp/$f && chmod +x /tmp/$f" < "../guest/$f"; done
           $SSH 'cat > /tmp/mfsbsd.sh' < ../tests/realworld/mfsbsd.sh
+          $SSH 'cat > /tmp/incident.sh' < ../tests/realworld/incident.sh
           set +e
           $SSH 'sh /tmp/mfsbsd.sh /mnt/rw /tmp/zvolrescue /dev/vtbd0 /dev/vtbd1' 2>&1 | tee run.log
           code=${PIPESTATUS[0]}
@@ -340,6 +348,8 @@ jobs:
           cat record/row.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           echo >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat record/results.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # The incident rehearsed (H1), as incident.sh takes one down.
+          { echo; cat record/out/h1-record.txt; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           exit "$code"
       - name: The guest's console, when nothing else came back
         if: always()

@@ -220,9 +220,9 @@ jobs:
         env:
           RUSTFLAGS: ${{ steps.probe.outputs.rustflags }}
         run: |
-          cargo build --release --target "${{ steps.probe.outputs.rust_target }}" -p zvolrescue -p zvolreport
+          cargo build --release --target "${{ steps.probe.outputs.rust_target }}" -p zvolrescue -p zvolreport -p zvoltimeline
           mkdir -p guest
-          cp "target/${{ steps.probe.outputs.rust_target }}/release/zvolrescue" "target/${{ steps.probe.outputs.rust_target }}/release/zvolreport" guest/
+          for b in zvolrescue zvolreport zvoltimeline; do cp "target/${{ steps.probe.outputs.rust_target }}/release/$b" guest/; done
           file guest/zvolrescue
 
       - name: The static binaries for a FreeBSD machine, built on FreeBSD 15
@@ -234,9 +234,9 @@ jobs:
           prepare: pkg install -y rust
           run: |
             export RUSTFLAGS="${{ steps.probe.outputs.rustflags }}"
-            cargo build --release --target x86_64-unknown-freebsd -p zvolrescue -p zvolreport
+            cargo build --release --target x86_64-unknown-freebsd -p zvolrescue -p zvolreport -p zvoltimeline
             mkdir -p guest
-            for b in zvolrescue zvolreport; do
+            for b in zvolrescue zvolreport zvoltimeline; do
               file "target/x86_64-unknown-freebsd/release/$b"
               file "target/x86_64-unknown-freebsd/release/$b" | grep -Eq 'statically linked|static-pie linked'
               cp "target/x86_64-unknown-freebsd/release/$b" guest/
@@ -246,6 +246,11 @@ jobs:
         run: |
           gate put zvolrescue < guest/zvolrescue
           gate put zvolreport < guest/zvolreport
+          # What H1 and H2 rehearse an incident with. A gate installed
+          # before these two existed refuses them, and the script then
+          # skips the two scenarios and says so.
+          gate put zvoltimeline < guest/zvoltimeline || echo "::warning::the machine's gate does not take zvoltimeline: install tests/realworld/ssh-gate.sh again"
+          gate put incident.sh < tests/realworld/incident.sh || echo "::warning::the machine's gate does not take incident.sh (H1 and H2 will be skipped): install tests/realworld/ssh-gate.sh again"
           case "${{ inputs.script }}" in
             matrix) gate put kernel-matrix.sh < tests/realworld/kernel-matrix.sh ;;
             mfsbsd) gate put mfsbsd.sh < tests/realworld/mfsbsd.sh ;;

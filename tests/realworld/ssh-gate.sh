@@ -14,7 +14,7 @@
 #
 #   probe              what this machine is: OS, machine, kernel, ZFS,
 #                      whether the gate can become root, bash, python3
-#   put NAME           stdin into WORK/in/NAME; NAME is one of the four
+#   put NAME           stdin into WORK/in/NAME; NAME is one of the six
 #                      files the workflow ships, nothing else
 #   run matrix         tests/realworld/kernel-matrix.sh as root, with
 #                      WORK/rw as its directory
@@ -90,12 +90,12 @@ probe)
 put)
     name=${1:-}
     case $name in
-    zvolrescue|zvolreport|kernel-matrix.sh|mfsbsd.sh) ;;
+    zvolrescue|zvolreport|zvoltimeline|kernel-matrix.sh|mfsbsd.sh|incident.sh) ;;
     *) refuse "put ${name:-?}: not a file the workflow ships" ;;
     esac
     mkdir -p "$WORK/in" && chmod 755 "$WORK" "$WORK/in" || exit 1
     cat > "$WORK/in/$name" || exit 1
-    case $name in zvolrescue|zvolreport) chmod 755 "$WORK/in/$name" ;; esac
+    case $name in zvolrescue|zvolreport|zvoltimeline) chmod 755 "$WORK/in/$name" ;; esac
     printf 'put %s: %s bytes\n' "$name" "$(wc -c < "$WORK/in/$name" | tr -d ' ')"
     ;;
 run)
