@@ -16,7 +16,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.9.18"
+version = "0.9.19"
 edition = "2021"
 # The oldest Rust the workspace builds with, and CI checks it with that
 # one on every push: `ruzstd` 0.9 uses what 1.87 made stable. It said

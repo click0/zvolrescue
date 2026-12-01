@@ -13,7 +13,31 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
-## Unreleased
+## v0.9.19 — 2026-12-01
+
+**Every program is judged against what OpenZFS says of the pools it made.**
+The damage matrix judged what `zvolrescue dump` wrote; it now judges
+`list` and `scan`, `zvolfiles`, `zvoltimeline`, `zvolcarve` and
+`zvolreport` too, against what `zdb` and the kernel read of the same
+pool, and reads sixteen published images where it read one: a second
+golden image with what the first lacked, eight small pools for the
+pool-level features neither has — a removed device, a checkpoint, a hot
+spare, an expanded raidz, special and dedup vdevs, two ashifts, an
+intent log never applied, `multihost` — three of the feature sets of
+older OpenZFS, one made on FreeBSD, one of over 2,000 datasets and one
+with a 10 GiB volume. What that found is fixed: a pool read through
+`--hints` reads the gang headers OpenZFS 2.4 writes, `dump` and `list`
+end 4 when the newest TXG did not read and an older one was used, and
+`scan --hints` reports the pool the layout gives. The readers are
+fuzzed now, not only the parsers, over a pool whose metadata is damaged
+before its checksums are taken, and the four places that then gave a
+wrong answer give the right one or refuse. `list` reports the pool's
+features, a carve's index is held to its dnodes, the rounds that make a
+key of a passphrase are said and can be interrupted, and the tree says
+the Rust it needs, 1.87. And what `1.0.0` waits for is set out — what
+an incident is, what its record holds, a script that takes one down —
+and every release says where that wait stands: none of the three is
+recorded.
 
 ### Fixed
 

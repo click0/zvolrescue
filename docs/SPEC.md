@@ -1,6 +1,6 @@
 # zvolrescue — Technical Specification (ТЗ)
 
-**Status:** living document, revised 2026-11-25 (tool at v0.9.18) · **Owner:** Vladyslav V. Prodan
+**Status:** living document, revised 2026-12-01 (tool at v0.9.19) · **Owner:** Vladyslav V. Prodan
 
 **Ukrainian version:** [SPEC.uk.md](SPEC.uk.md) · **Companion tools:** [COMPANIONS.md](COMPANIONS.md)
 
@@ -728,6 +728,13 @@ order from them (F-66), so that a pool with neither label nor
 uberblock is read through a layout given by hand (F-65) with its
 order not known; it lists a dnode found in two copies of its block
 once, and a report names the run of each extraction (R-02).
+`v0.9.19` is judged, every program of it, against what OpenZFS says of
+sixteen published pools ([REALWORLD-TESTS.md](REALWORLD-TESTS.md)), and
+is fuzzed in its readers as well as its parsers; it reads through
+`--hints` the gang headers OpenZFS 2.4 writes and reports from `scan`
+the pool a layout gives (F-65), ends 4 where the newest transaction
+group did not read and an older one was used (F-10, F-20), and reports
+the pool's features in `list` (F-12).
 `1.0.0` is the full release, and waits for what no CI can supply: three real-world incidents with
 documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents)
 says what counts as one, what its record holds and how one is taken
