@@ -286,6 +286,11 @@ pub struct PoolReader<'a> {
     salt: Cell<Option<Salt>>,
     /// Keys of the encrypted dataset currently being read, if any.
     keys: RefCell<Option<DatasetKeys>>,
+    /// A member left unasked for now, as if it were not there: set
+    /// while a gang block told by its MAC is read again past each of
+    /// the members that served it
+    /// ([`PoolReader::gang_past_one_member`]), and at no other time.
+    unasked: Cell<Option<usize>>,
     /// Mappings of top-level vdevs that were removed, by vdev id (F-69).
     /// It starts with what the pool's newest configuration says, when
     /// the assembly was told, and takes the mapping of every MOS that is
@@ -610,6 +615,7 @@ impl<'a> PoolReader<'a> {
             dynamic_gang: Cell::new(dynamic_gang),
             salt: Cell::new(None),
             keys: RefCell::new(None),
+            unasked: Cell::new(None),
             removed: RefCell::new(removed),
             former,
         }
@@ -935,6 +941,9 @@ impl<'a> PoolReader<'a> {
         size: usize,
     ) -> Result<Vec<u8>, ReadError> {
         let index = device.ok_or(ReadError::NoMember)?;
+        if self.unasked.get() == Some(index) {
+            return Err(ReadError::NoMember);
+        }
         let dev = self
             .devices
             .get(index)
@@ -2132,6 +2141,63 @@ impl<'a> PoolReader<'a> {
         Ok(out)
     }
 
+    /// A gang block told by its MAC ([`PoolReader::verify`]) that did
+    /// not open as its pieces first read: the block read again with one
+    /// member left unasked, each member that served the first reading
+    /// in turn, until it opens.
+    ///
+    /// The pieces of a gang block have pointers of their own, and under
+    /// a dataset with no checksum those name none either: the first
+    /// copy of each to read is the piece, and the MAC, taken over the
+    /// whole block, does not say which piece it objects to. What is
+    /// known is which members were asked (`before`: the count of reads
+    /// each had served when the first reading began). With one of them
+    /// left out a mirror gives its other side, a raidz or a dRAID
+    /// rebuilds that member's columns from parity, and a piece's other
+    /// DVA is taken — for every piece at once, which is what a member
+    /// holding other bytes than the pool's does to a block, whichever
+    /// of its pieces it holds. Pieces gone wrong on two members are
+    /// past it, as two columns are past a raidz1.
+    fn gang_past_one_member(
+        &self,
+        dva: &Dva,
+        bp: &BlkPtr,
+        depth: usize,
+        before: &[u64],
+    ) -> Option<Vec<u8>> {
+        if self.unasked.get().is_some() {
+            return None;
+        }
+        let asked: Vec<usize> = self
+            .reads
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|&(i, &n)| n > before.get(i).copied().unwrap_or(0))
+            .map(|(i, _)| i)
+            .collect();
+        let keys = self.keys.borrow();
+        let keys = keys.as_ref()?;
+        for device in asked {
+            self.unasked.set(Some(device));
+            let read = self.read_gang(dva, bp, depth);
+            self.unasked.set(None);
+            let Ok(raw) = read else {
+                trace!("gang", "  without device {device}: not read");
+                continue;
+            };
+            if decrypt_block(keys, bp, &raw).is_ok() {
+                trace!(
+                    "gang",
+                    "  without device {device} the block opens under its MAC"
+                );
+                return Some(raw);
+            }
+            trace!("gang", "  without device {device}: the MAC does not verify");
+        }
+        None
+    }
+
     /// Read the psize bytes of `bp` from any copy that verifies, resolving
     /// gang pointers; no decompression.
     fn read_raw_verified(
@@ -2157,9 +2223,18 @@ impl<'a> PoolReader<'a> {
                 continue;
             }
             if dva.gang {
+                let asked_before = self.reads.borrow().clone();
                 match self.read_gang(dva, bp, depth) {
-                    Ok(raw) => {
-                        let v = self.verify(bp, &raw);
+                    Ok(mut raw) => {
+                        let mut v = self.verify(bp, &raw);
+                        if v == Verify::Mismatch && self.told_by_its_mac(bp) {
+                            if let Some(other) =
+                                self.gang_past_one_member(dva, bp, depth, &asked_before)
+                            {
+                                raw = other;
+                                v = Verify::Ok;
+                            }
+                        }
                         attempts.push(Attempt {
                             dva: i,
                             vdev: dva.vdev,
@@ -2525,13 +2600,15 @@ mod tests {
     /// The keys of a dataset and one block of it as ZFS stores one:
     /// `len` bytes under AES-256-GCM at `offset` of vdev 0, the MAC in
     /// the pointer, and the pointer naming checksum `cksum` with none
-    /// computed — as for `off` (2) and `noparity` (10). Returns the
+    /// computed — as for `off` (2) and `noparity` (10). With `gang`
+    /// the pointer leads to a gang header there instead. Returns the
     /// keys, the plaintext, the ciphertext and the pointer.
     fn encrypted_unchecked(
         cksum: u8,
         offset: u64,
         len: usize,
         asize: u64,
+        gang: bool,
     ) -> (DatasetKeys, Vec<u8>, Vec<u8>, BlkPtr) {
         use aes_gcm::aead::{AeadInPlace, KeyInit};
         let keys = DatasetKeys {
@@ -2553,7 +2630,7 @@ mod tests {
             .encrypt_in_place_detached((&iv).into(), &[], &mut ct)
             .unwrap();
         let mut raw = Builder::new()
-            .dva(0, 0, offset, asize, false)
+            .dva(0, 0, offset, asize, gang)
             .sizes(len as u64, len as u64)
             .props(2, cksum, ot::ZVOL, 0)
             .flags(true, false)
@@ -2584,7 +2661,7 @@ mod tests {
     #[test]
     fn an_encrypted_block_with_no_checksum_is_told_from_its_copies_by_its_mac() {
         for cksum in [2u8, 10] {
-            let (keys, plain, ct, bp) = encrypted_unchecked(cksum, 0x10000, 4096, 4096);
+            let (keys, plain, ct, bp) = encrypted_unchecked(cksum, 0x10000, 4096, 4096, false);
             let pool = Pool::mirror("tank", 0x77, 12).txgs(&[(100, 1)]);
             let mut m0 = pool.member_image(0, SIZE);
             let mut m1 = pool.member_image(1, SIZE);
@@ -2641,7 +2718,7 @@ mod tests {
     fn an_encrypted_raidz_block_with_no_checksum_is_rebuilt_under_its_mac() {
         let a = striped_by_hand("raidz", 3, 1, None);
         let offset = 0x2_0000u64;
-        let (keys, plain, ct, bp) = encrypted_unchecked(2, offset, 1024, 2048);
+        let (keys, plain, ct, bp) = encrypted_unchecked(2, offset, 1024, 2048, false);
         let m = raidz::map(offset, ct.len() as u64, 9, 3, 1);
         let mut at = 0usize;
         let cols: Vec<Vec<u8>> = m
@@ -2687,6 +2764,200 @@ mod tests {
         }
         // Two columns of a raidz1 gone wrong: past its parity.
         let e = read(&[d0, d1]).unwrap_err();
+        assert!(matches!(e, ReadError::Crypt(CryptError::WrongKey)), "{e}");
+    }
+
+    /// The pointer to one piece of a gang block of a dataset with no
+    /// checksum: `len` bytes at `offset` of vdev 0, as
+    /// `zio_write_gang_block` makes its children — the parent's
+    /// checksum, no compression, no type, and not an encrypted pointer,
+    /// the block having been encrypted whole.
+    fn unchecked_piece(cksum: u8, offset: u64, len: usize, asize: u64) -> [u8; blkptr::SIZE] {
+        Builder::new()
+            .dva(0, 0, offset, asize, false)
+            .sizes(len as u64, len as u64)
+            .props(2, cksum, 0, 0)
+            .births(100, 100, 1)
+            .bytes(Endian::Little)
+    }
+
+    /// The header of a gang block of an encrypted dataset, with these
+    /// pieces, sealed for the place and birth its pointer names.
+    fn crypt_gang_header(pieces: &[[u8; blkptr::SIZE]], offset: u64) -> Vec<u8> {
+        let mut header = vec![0u8; blkptr::GANG_HEADER_SIZE];
+        for (i, p) in pieces.iter().enumerate() {
+            header[i * blkptr::SIZE..(i + 1) * blkptr::SIZE].copy_from_slice(p);
+        }
+        zfs_ondisk::checksum::seal_embedded_crypt(&mut header, [0, offset, 100, 0]);
+        header
+    }
+
+    /// A gang block of the same kind: the MAC is over the whole block,
+    /// and its pieces have pointers of their own that name no checksum
+    /// either, so each was the first copy to read and a block with one
+    /// piece wrong on the first side of a mirror was refused. It is
+    /// read again without that member.
+    #[test]
+    fn an_encrypted_gang_block_with_no_checksum_is_read_past_the_member_that_spoils_it() {
+        const HEADER: u64 = 0x40000;
+        let at = |piece: usize| 0x20000u64 + piece as u64 * 0x1000;
+        for cksum in [2u8, 10] {
+            let (keys, plain, ct, bp) = encrypted_unchecked(cksum, HEADER, 3 * 4096, 512, true);
+            assert!(bp.dva[0].gang);
+            let pieces: Vec<[u8; blkptr::SIZE]> = (0..3)
+                .map(|i| unchecked_piece(cksum, at(i), 4096, 4096))
+                .collect();
+            let header = crypt_gang_header(&pieces, HEADER);
+            let pool = Pool::mirror("tank", 0x77, 12).txgs(&[(100, 1)]);
+            // `damage`: (member, piece) pairs whose copy is not the piece.
+            let read = |damage: &[(usize, usize)], with_keys: bool| {
+                let mut members = vec![pool.member_image(0, SIZE), pool.member_image(1, SIZE)];
+                for (m, image) in members.iter_mut().enumerate() {
+                    write_at_dva(image, HEADER, &header);
+                    for i in 0..3 {
+                        let mut piece = ct[i * 4096..(i + 1) * 4096].to_vec();
+                        if damage.contains(&(m, i)) {
+                            piece[17] ^= 0xff;
+                        }
+                        write_at_dva(image, at(i), &piece);
+                    }
+                }
+                let (sources, assembly) = reader_over(members.into_iter().map(Some).collect());
+                let reader = PoolReader::new(&assembly, as_dyn(&sources));
+                if with_keys {
+                    reader.set_keys(Some(keys.clone()));
+                }
+                reader.read_block(&bp, false)
+            };
+            assert!(matches!(read(&[], false), Err(ReadError::Encrypted)));
+            for damage in [
+                vec![],
+                vec![(0, 1)],
+                vec![(0, 0), (0, 1), (0, 2)],
+                vec![(1, 0), (1, 2)],
+            ] {
+                let block = read(&damage, true)
+                    .unwrap_or_else(|e| panic!("checksum {cksum}, damage {damage:?}: {e}"));
+                assert_eq!(block.data, plain, "checksum {cksum}, damage {damage:?}");
+                assert_eq!(
+                    block.verify,
+                    Verify::Ok,
+                    "checksum {cksum}, damage {damage:?}"
+                );
+            }
+            // The same piece wrong on both sides, and pieces wrong on
+            // one side each: no member to leave out makes the block.
+            for damage in [vec![(0, 1), (1, 1)], vec![(0, 0), (1, 2)]] {
+                let e = read(&damage, true).unwrap_err();
+                assert!(
+                    matches!(e, ReadError::Crypt(CryptError::WrongKey)),
+                    "checksum {cksum}, damage {damage:?}: {e}"
+                );
+            }
+        }
+    }
+
+    /// The same on a raidz1: with the member that holds a wrong column
+    /// of a piece left unasked, the column is rebuilt from parity.
+    #[test]
+    fn an_encrypted_gang_block_on_a_raidz_is_rebuilt_past_the_member_that_spoils_it() {
+        const HEADER: u64 = 0x4_0000;
+        let at = |piece: usize| 0x2_0000u64 + piece as u64 * 0x1000;
+        let a = striped_by_hand("raidz", 3, 1, None);
+        let (keys, plain, ct, bp) = encrypted_unchecked(2, HEADER, 2 * 1024, 1024, true);
+        let pieces: Vec<[u8; blkptr::SIZE]> = (0..2)
+            .map(|i| unchecked_piece(2, at(i), 1024, 2048))
+            .collect();
+        let header = crypt_gang_header(&pieces, HEADER);
+        // Lay `bytes` out at `offset` as the raidz has it, parity and
+        // all; `wrong` names a member whose data column is not written
+        // as it should be.
+        let place = |images: &mut [Vec<u8>], offset: u64, bytes: &[u8], wrong: Option<u64>| {
+            let m = raidz::map(offset, bytes.len() as u64, 9, 3, 1);
+            let mut from = 0usize;
+            let cols: Vec<Vec<u8>> = m
+                .data()
+                .iter()
+                .map(|c| {
+                    let col = bytes[from..from + c.size as usize].to_vec();
+                    from += c.size as usize;
+                    col
+                })
+                .collect();
+            let parity = raidz::generate_parity(&cols, 1);
+            for (c, bytes) in m.parity().iter().zip(parity.iter()) {
+                crate::fixture::write_at_dva(&mut images[c.devidx as usize], c.offset, bytes);
+            }
+            for (c, bytes) in m.data().iter().zip(cols.iter()) {
+                let mut bytes = bytes.clone();
+                if Some(c.devidx) == wrong {
+                    bytes.iter_mut().for_each(|b| *b ^= 0xff);
+                }
+                crate::fixture::write_at_dva(&mut images[c.devidx as usize], c.offset, &bytes);
+            }
+        };
+        // `wrong[i]`: the member whose data column of piece `i` is wrong.
+        let read = |wrong: [Option<u64>; 2]| {
+            let mut images = vec![vec![0u8; 5 << 20]; 3];
+            place(&mut images, HEADER, &header, None);
+            for i in 0..2 {
+                place(&mut images, at(i), &ct[i * 1024..(i + 1) * 1024], wrong[i]);
+            }
+            let sources: Vec<MemSource> = images.into_iter().map(MemSource::new).collect();
+            let devs: Vec<Option<&dyn BlockSource>> = sources
+                .iter()
+                .map(|s| Some(s as &dyn BlockSource))
+                .collect();
+            let reader = PoolReader::new(&a, devs);
+            reader.set_keys(Some(keys.clone()));
+            reader.read_block(&bp, false)
+        };
+        let members_of = |i: usize| -> Vec<u64> {
+            raidz::map(at(i), 1024, 9, 3, 1)
+                .data()
+                .iter()
+                .map(|c| c.devidx)
+                .collect()
+        };
+        assert_eq!(read([None, None]).unwrap().data, plain);
+        for member in members_of(0) {
+            let block = read([Some(member), None])
+                .unwrap_or_else(|e| panic!("piece 0 wrong on member {member}: {e}"));
+            assert_eq!(block.data, plain, "piece 0 wrong on member {member}");
+            assert_eq!(block.verify, Verify::Ok);
+        }
+        // One member wrong under both pieces is still one member.
+        let shared: Vec<u64> = members_of(0)
+            .into_iter()
+            .filter(|m| members_of(1).contains(m))
+            .collect();
+        assert!(!shared.is_empty(), "the two pieces share no member");
+        for &member in &shared {
+            let block = read([Some(member), Some(member)])
+                .unwrap_or_else(|e| panic!("both pieces wrong on member {member}: {e}"));
+            assert_eq!(block.data, plain, "both pieces wrong on member {member}");
+        }
+        // Both data columns of one piece wrong: past a raidz1.
+        let (d0, d1) = (members_of(1)[0], members_of(1)[1]);
+        assert_ne!(d0, d1);
+        let mut images = vec![vec![0u8; 5 << 20]; 3];
+        place(&mut images, HEADER, &header, None);
+        place(&mut images, at(0), &ct[..1024], None);
+        place(&mut images, at(1), &ct[1024..], Some(d0));
+        let m = raidz::map(at(1), 1024, 9, 3, 1);
+        let c = m.data().iter().find(|c| c.devidx == d1).unwrap();
+        let mut column = vec![0u8; c.size as usize];
+        column.copy_from_slice(&ct[1024 + 512..1024 + 1024]);
+        column.iter_mut().for_each(|b| *b ^= 0xff);
+        crate::fixture::write_at_dva(&mut images[d1 as usize], c.offset, &column);
+        let sources: Vec<MemSource> = images.into_iter().map(MemSource::new).collect();
+        let devs: Vec<Option<&dyn BlockSource>> = sources
+            .iter()
+            .map(|s| Some(s as &dyn BlockSource))
+            .collect();
+        let reader = PoolReader::new(&a, devs);
+        reader.set_keys(Some(keys.clone()));
+        let e = reader.read_block(&bp, false).unwrap_err();
         assert!(matches!(e, ReadError::Crypt(CryptError::WrongKey)), "{e}");
     }
 

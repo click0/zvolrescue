@@ -208,9 +208,15 @@ three is recorded.
   that opens is counted with the verified, not among
   `blocks_unverified`; and one that no copy opens is refused in the
   words it was. Without the key nothing is known of such a block, as
-  before, and the pieces of a gang block are still each the first copy
-  to read. Found by the damage matrix, on a pool `ztest` made (the
-  next entry).
+  before. A gang block is told the same way, though its MAC is over the
+  whole block and its pieces have pointers of their own, which name no
+  checksum either: where the pieces as first read do not open under it,
+  the block is read again with each member that served it left unasked
+  in turn — a mirror gives its other side, a raidz rebuilds that
+  member's columns from parity — which is what one member holding other
+  bytes than the pool's comes to. Pieces gone wrong on two members are
+  past it. Found by the damage matrix, on a pool `ztest` made (the next
+  entry).
 * **The damage matrix knows a block with no checksum by both its
   names.** A block of a dataset with `checksum=off` that will not
   decompress or decrypt under damage is not the tool's defect: nothing
