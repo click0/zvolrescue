@@ -700,8 +700,27 @@ recipe_gang() {
 # put to work — a child taken offline, written past, and rebuilt onto
 # the spare's slices, which lie on the dRAID's other children — and
 # another child is being replaced when the pool is exported.
+#
+# Which children: a dRAID lays a group of four columns out over 64 MiB
+# of its space, on four of its children, and a pool this small fills
+# little more than one group. The first build took the third child
+# offline, which held no block of the pool: its spare stood in for a
+# disk nothing was read from, and the image (sat-parity-v1) said less
+# than its name. The two that fail here are two the pool's data is on,
+# and the build looks at the members' files to see that it is so.
+holds_data() { # holds_data MEMBER: or its failure would be read by no block
+    txg_sync; sync
+    most=0
+    for m in $D2; do
+        k=$(du -k "$OUT/members/$m.img" | awk '{ print $1 }')
+        [ "$k" -le "$most" ] || most=$k
+    done
+    k=$(du -k "$OUT/members/$1.img" | awk '{ print $1 }')
+    say "$1 holds $k KiB, the fullest child of the dRAID $most KiB"
+    [ $((k * 4)) -ge "$most" ] || die "$1 holds next to nothing of the pool: no block would be read through its slot"
+}
 recipe_parity() {
-    DESCRIPTION="A raidz3 of five disks beside a dRAID of double parity (\`draid2:2d:7c:1s\`: seven children, groups of two data and two parity, one distributed spare). On the dRAID, the third child taken offline after round 0, written past for a round, and replaced by the distributed spare after round 1 (\`spare-2\`: a sequential rebuild onto \`draid2-1-0\`, whose slices lie on the other children, waited for with the scrub that follows it; the disk left offline and stale); after round 2 the sixth child replaced by a new disk with the resilver held still (\`zfs_scan_suspend_progress\`), so that the pool is exported with \`replacing-5\` unfinished — the new disk holding only what was written after. Every device of both slots is a member (\`t1-draid2-5.1\` is the new disk); the distributed spare is no device."
+    DESCRIPTION="A raidz3 of five disks beside a dRAID of double parity (\`draid2:2d:7c:1s\`: seven children, groups of two data and two parity, one distributed spare). On the dRAID, the seventh child taken offline after round 0, written past for a round, and replaced by the distributed spare after round 1 (\`spare-6\`: a sequential rebuild onto \`draid2-1-0\`, whose slices lie on the other children, waited for with the scrub that follows it; the disk left offline and stale); after round 2 the second child replaced by a new disk with the resilver held still (\`zfs_scan_suspend_progress\`), so that the pool is exported with \`replacing-1\` unfinished — the new disk holding only what was written after. Both are children the pool's blocks have data columns on. Every device of both slots is a member (\`t1-draid2-1.1\` is the new disk); the distributed spare is no device."
     R3="raidz3-0 raidz3-1 raidz3-2 raidz3-3 raidz3-4"
     D2="draid2-0 draid2-1 draid2-2 draid2-3 draid2-4 draid2-5 draid2-6"
     ALL="$R3 $D2 new-0"
@@ -710,24 +729,29 @@ recipe_parity() {
     common_datasets; initial_fill
     at_round() {
         case $1 in
-            0) zpool offline "$POOL" "$OUT/members/draid2-2.img" ;;
-            1) say "draid2-2 rebuilt onto the distributed spare"
-               zpool replace -s "$POOL" "$OUT/members/draid2-2.img" draid2-1-0
+            0) holds_data draid2-6
+               zpool offline "$POOL" "$OUT/members/draid2-6.img" ;;
+            1) say "draid2-6 rebuilt onto the distributed spare"
+               zpool replace -s "$POOL" "$OUT/members/draid2-6.img" draid2-1-0
                zpool wait -t resilver "$POOL"
                while zpool status "$POOL" | grep -Eq '(rebuild|resilver) in progress'; do sleep 1; done
                # The scrub a rebuild is followed by: it checks what the
                # rebuild, which reads no checksum, wrote.
                sleep 2; zpool wait -t scrub "$POOL" ;;
-            2) tunable zfs_scan_suspend_progress 1 scan_suspend_progress
-               zpool replace "$POOL" "$OUT/members/draid2-5.img" "$OUT/members/new-0.img" ;;
+            2) holds_data draid2-1
+               tunable zfs_scan_suspend_progress 1 scan_suspend_progress
+               zpool replace "$POOL" "$OUT/members/draid2-1.img" "$OUT/members/new-0.img" ;;
         esac
     }
-    HISTORY_NOTE="After round 0, \`draid2-2\` taken offline; after round 1, replaced by the distributed spare \`draid2-1-0\` (\`zpool replace -s\`), the rebuild and its scrub waited for; after round 2, \`draid2-5\` replaced by \`new-0\` with the scan suspended."
+    HISTORY_NOTE="After round 0, \`draid2-6\` taken offline; after round 1, replaced by the distributed spare \`draid2-1-0\` (\`zpool replace -s\`), the rebuild and its scrub waited for; after round 2, \`draid2-1\` replaced by \`new-0\` with the scan suspended."
     rounds 0 3
     feature_active draid
-    zpool status "$POOL" | grep -q 'spare-2' || die "no spare-2 in the pool"
+    zpool status "$POOL" | grep -q 'spare-6' || die "no spare-6 in the pool"
     zpool status "$POOL" | grep -Eq 'draid2-1-0 +INUSE' || die "the distributed spare is not in use"
-    zpool status "$POOL" | grep -q 'replacing-5' || die "no replacing-5 in the pool: the resilver finished"
+    zpool status "$POOL" | grep -q 'replacing-1' || die "no replacing-1 in the pool: the resilver finished"
+    after_export() {
+        for m in $D2 new-0; do say "$m: $(du -k "$OUT/members/$m.img" | awk '{ print $1 }') KiB written"; done
+    }
 }
 
 freebsd_detach() {

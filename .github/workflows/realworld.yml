@@ -538,7 +538,9 @@ jobs:
         sat: ${{ fromJSON(needs.satellite-list.outputs.sats) }}
     env:
       SAT: ${{ matrix.sat }}
-      TAG: sat-${{ matrix.sat }}-v1
+      # An image is not changed once published: a satellite built again
+      # to be another pool is its next version.
+      TAG: sat-${{ matrix.sat }}-${{ matrix.sat == 'parity' && 'v2' || 'v1' }}
     steps:
       - name: Room on the runner's disk
         if: matrix.sat == 'large'
