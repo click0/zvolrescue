@@ -873,6 +873,9 @@ jobs:
           - { tag: sat-freebsd-v1, oracle: sat-freebsd }
           - { tag: sat-cryptoff-v1, oracle: sat-cryptoff }
           - { tag: sat-gang-v1, oracle: sat-gang }
+          - { tag: sat-parity-v2, oracle: sat-parity }
+          - { tag: sat-freebsd14-v1, oracle: sat-freebsd14 }
+          - { tag: sat-debian12-v1, oracle: sat-debian12 }
           - { tag: sat-scale-v1, oracle: sat-scale, held: true }
           - { tag: sat-large-v1, oracle: sat-large, held: true, room: true }
     env:

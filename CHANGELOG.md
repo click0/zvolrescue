@@ -75,6 +75,52 @@ tagged. `v0.7.1` is the release that carries those six.
   `sat-gang-v1` (290 MB), pinned in
   `tests/golden/sat-gang-v1.SHA256SUMS`, and judged by
   `golden-published` beside the others.
+* **A satellite of the parities the golden pool lacks.**
+  `build-satellite.sh parity` makes a raidz3 of five disks beside a
+  dRAID of double parity (`draid2:2d:7c:1s`) whose distributed spare is
+  at work: a child taken offline, written past, and rebuilt onto the
+  spare, whose slices lie on the dRAID's other children, and another
+  child being replaced when the pool is exported. No image held a
+  raidz3, a draid2, or a distributed spare anything had been rebuilt
+  onto. Its 10 manifests are stated from the two parities: on the
+  raidz3 three members overwritten, four, and three absent; on the
+  dRAID the stale child absent, the old side of the unfinished
+  replacing absent, two children absent and the same two overwritten,
+  three absent — which a dRAID's map may or may not let through — and
+  five. The image judged is `sat-parity-v2`. `sat-parity-v1` was
+  published on its verdicts, and its trace, read after, had no read
+  through the spare: a dRAID lays a group of four columns out over 64
+  MiB of its space on four of its children, the pool fills little more
+  than one group, and the child v1 took offline held none of it — its
+  file 596 KiB to another's 26 MB. v2 fails two children the pool's
+  data columns are on, and the builder looks at the members' files
+  before it fails one. In v2's trace of one volume read undamaged, 444
+  columns were found by way of the spare's slices on another child,
+  and 16 blocks that did not verify as first read did with another
+  side of a slot. Published (96 MB), pinned in
+  `tests/golden/sat-parity-v2.SHA256SUMS`, and judged by
+  `golden-published`; v1 stays published and is judged by nothing.
+* **Satellites an older OpenZFS itself made.** The pools of the older
+  feature sets (`compat20`, `nofeatures`, `v28`) are OpenZFS 2.4 told
+  to hold back; what 2.1 and 2.2 themselves write was on no image.
+  `build-satellite.sh freebsd14` is the `freebsd` recipe — a raidz1 on
+  GPT partitions as the installer lays them out — on FreeBSD 14.5,
+  whose base has OpenZFS 2.2.9; `debian12` is a mirror beside a raidz2
+  on Debian 12 with its `zfs-dkms`, 2.1.11, with an encrypted volume,
+  one of zstd, and one written with `metaslab_force_ganging`: 28 gang
+  blocks among its data blocks, each under a header of 512 bytes. Each
+  recipe dies on any other OpenZFS than the one it is named for. The
+  job of `realworld.yml` that made `sat-freebsd` in a VM is now
+  `satellite-vm`, a matrix over the systems (`only: sat-freebsd14`,
+  `sat-debian12`): FreeBSD in `vmactions`' VM, Debian in the QEMU guest
+  the kernel matrix boots. 4 manifests each, stated from redundancy,
+  all passed at the first build; with two members of `sat-debian12`'s
+  raidz2 overwritten, 10 of those gang headers were rebuilt from
+  parity. The `zdb` of 2.1 prints no mark on a gang block's DVA, so
+  the builder's count of them said none where there were 28: it now
+  takes `ganged count` from `zdb -bb`, and the image was built again
+  for its log to be true. Published as `sat-freebsd14-v1` (51 MB) and
+  `sat-debian12-v1` (191 MB), pinned, and judged by `golden-published`.
 
 ### Fixed
 
@@ -107,6 +153,16 @@ tagged. `v0.7.1` is the release that carries those six.
   others brought in among them, smallest set first and the set the last
   block needed before any; 64 readings a block at most. Pieces wrong on
   one side of a mirror each, with no side whole, are still past it.
+* **A distributed spare at work is no missing member.** The reader's
+  trace listed a dRAID's distributed spare in use as `MISSING`, like a
+  member whose device was not given; it is no device, and the trace
+  says so. The damage matrix read that word as redundancy at work, and
+  judged `scan`'s account of a dRAID by counting its members against
+  its children (`7c`), which a slot under replacement and a spare in
+  use make unequal: the first build of the satellite above passed none
+  of its manifests, having read every volume right. The children are
+  now counted as the tree's slots, and a distributed spare is left out
+  of the devices as `zpool status` leaves it out.
 
 ## v0.9.19 — 2026-12-01
 
