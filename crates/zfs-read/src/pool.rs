@@ -50,6 +50,11 @@ impl TopVdev {
     }
 }
 
+/// Whether the leaf `guid` under `node` is a dRAID's distributed spare.
+fn is_dspare(node: &VdevNode, guid: u64) -> bool {
+    (node.kind == "dspare" && node.guid == guid) || node.children.iter().any(|c| is_dspare(c, guid))
+}
+
 /// Recursive readability: a leaf must be present, a mirror needs one
 /// readable child, raidz/draid tolerate up to `nparity` unreadable ones.
 pub fn node_readable(node: &VdevNode, members: &[Member]) -> bool {
@@ -498,6 +503,11 @@ pub fn assemble(scans: &[Option<DeviceScan>]) -> Vec<PoolAssembly> {
                     m.path,
                     match m.present {
                         Some(i) => format!("device #{i}"),
+                        // Never a device, and so never one that is
+                        // missing: its slices are on the dRAID's others.
+                        None if is_dspare(&t.tree, m.guid) => {
+                            "a distributed spare, no device".to_string()
+                        }
                         None => "MISSING".to_string(),
                     }
                 );

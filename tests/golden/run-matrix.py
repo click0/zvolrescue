@@ -2623,6 +2623,11 @@ def zdb_rings(text):
     return rings
 
 
+# A dRAID's distributed spare, as `zpool status` and the labels name
+# it: `draid<parity>-<top-level vdev>-<spare>`.
+DSPARE = re.compile(r"draid\d+-\d+-\d+")
+
+
 def zpool_status_tops(text, layout=None):
     """The top-level vdevs `zpool status` printed, by id: kind, parity,
     for a dRAID its data disks, children and spares, and the paths of
@@ -2647,6 +2652,15 @@ def zpool_status_tops(text, layout=None):
     >>> t = zpool_status_tops(s, lay)
     >>> sorted(t), t[0]["paths"], t[2]["kind"], t[3]
     ([0, 2, 3], ['/a', '/b', '/s', '/c'], 'mirror', {'kind': 'file', 'nparity': None, 'paths': ['/m/log.img']})
+
+    A distributed spare at work is named under the slot it stands in and
+    is no device: the slot's paths are its devices.
+
+    >>> s = ("config:\\n\\n\\tNAME  STATE\\n\\tp  DEGRADED\\n\\t  draid2:2d:7c:1s-1  DEGRADED\\n\\t    /a  ONLINE\\n"
+    ...      "\\t    spare-1  DEGRADED\\n\\t      /b  OFFLINE\\n\\t      draid2-1-0  ONLINE\\n"
+    ...      "\\t    replacing-2  ONLINE\\n\\t      /c  ONLINE\\n\\t      /n  ONLINE\\n\\tspares\\n\\t  draid2-1-0  INUSE\\n")
+    >>> zpool_status_tops(s)[1]["children"], zpool_status_tops(s)[1]["paths"]
+    (7, ['/a', '/b', '/c', '/n'])
     """
     single = {}
     for top in (layout or {}).get("tops", []):
@@ -2694,7 +2708,7 @@ def zpool_status_tops(text, layout=None):
             if re.fullmatch(r"(spare|replacing)-\d+", name):
                 continue          # a slot: its devices follow, a level down
             cur["paths"].append(name)
-        elif depth == 3 and cur is not None and not re.fullmatch(r"draid\d+-\d+-\d+", name):
+        elif depth == 3 and cur is not None and not DSPARE.fullmatch(name):
             cur["paths"].append(name)
     return tops
 
@@ -2870,18 +2884,26 @@ def compare_scan(oracle, doc, roles, control):
             checks = [("kind", w["kind"], t.get("kind")), ("nparity", w["nparity"], t.get("nparity"))]
             if tguid is not None and tguid >> 48 != 0x1117:
                 checks.append(("guid", top_guid.get(t.get("id")), tguid))
+            # A distributed spare at work is a leaf of the label's tree
+            # and no device: `zpool status` names it under the slot it
+            # stands in, and the paths taken from it leave it out. The
+            # tool lists it among the members, present nowhere.
+            devices = [m for m in t.get("members", []) if not DSPARE.fullmatch(m.get("path") or "")]
             if w["kind"] == "draid":
+                # `7c`: the dRAID's children, a slot under replacement one
+                # of them whatever number of devices it has.
+                slots = tree.get("children") or tree.get("members") or []
                 checks += [("draid_ndata", w["draid_ndata"], tree.get("draid_ndata")),
                            ("draid_nspares", w["draid_nspares"], tree.get("draid_nspares")),
-                           ("children", w["children"], len(t.get("members", [])))]
+                           ("children", w["children"], len(slots))]
             else:
-                checks.append(("children", len(w["paths"]), len(t.get("members", []))))
+                checks.append(("children", len(w["paths"]), len(devices)))
             if control:
                 # FreeBSD's `zpool status` prints a device under /dev
                 # without it (`gpt/fbsd0`), where the label has the path.
                 bare = lambda p: (p or "").removeprefix("/dev/")  # noqa: E731
                 checks.append(("paths", [bare(p) for p in w["paths"]],
-                               [bare(m.get("path")) for m in t.get("members", [])]))
+                               [bare(m.get("path")) for m in devices]))
             diffs += [f"top {t.get('id')}: {k} {a} != {b}" for k, a, b in checks if a != b]
         if control:
             if sorted(t.get("id") for t in p.get("tops", [])) != sorted(oracle.status_tops):
