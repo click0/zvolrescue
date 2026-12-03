@@ -43,9 +43,37 @@ tagged. `v0.7.1` is the release that carries those six.
   they came, and the rebuildings that distrusted the wrong one — before
   parity gave the block, and 254 gang blocks were read again. The
   pieces of each of its gang blocks lie on one top-level vdev, so
-  pieces gone wrong on two members are still held by the reader's
-  tests alone. Published as `sat-cryptoff-v1` (262 MB), pinned in
-  `tests/golden/sat-cryptoff-v1.SHA256SUMS`, and judged by
+  pieces gone wrong on two members are not exercised by it: the
+  satellite below is the pool for that. Published as `sat-cryptoff-v1`
+  (262 MB), pinned in `tests/golden/sat-cryptoff-v1.SHA256SUMS`, and
+  judged by `golden-published` beside the others.
+* **A satellite of gang blocks on one raidz2.** `build-satellite.sh
+  gang` makes a pool of one raidz2 and nothing beside it. A gang header
+  has two copies, and in every published image the second lay on
+  another top-level vdev than the first; here both are columns of the
+  same raidz, and two of its members may hold other bytes at once. On
+  it, volumes of 16K blocks with half of them forced into gang blocks
+  and of 128K blocks with every one, checksummed and — under a raw key
+  — encrypted with `checksum=off`; one written with every allocation of
+  8K or more forced, the pieces of a block among them; and a
+  filesystem. What OpenZFS 2.4.1 made of it on the ubuntu-26.04 runner:
+  488 and 514 gang blocks of 1,024 in the volumes of 16K blocks, 128 of
+  128 and 126 of 128 in those of 128K, headers of 512 bytes and of
+  4,096, and gang blocks within gang blocks, three headers deep. Its 6
+  manifests, in zvolrescue-testdata, are stated from the raidz2's
+  parity: the written space of one member, of two and of three
+  overwritten with garbage, two members absent, and one absent beside
+  one overwritten. 6 passed at the first build, with both fixes below
+  in. Given the image with two members overwritten, the reader as it
+  stood before the second of them wrote zeros for 20 of 1,024 blocks of
+  `gang/disk-16k`, for 18 and 2 of 128 of the two volumes of 128K
+  blocks, and for 318 of 1,024 and 100 of 128 of the encrypted ones —
+  every one within the raidz2's parity. Read off the trace of the same
+  case now: 201, 357 and 97 gang headers of the checksummed volumes
+  verified with two members left unasked, and 513 and 128 gang blocks
+  of the encrypted ones opened under their MAC so. Published as
+  `sat-gang-v1` (290 MB), pinned in
+  `tests/golden/sat-gang-v1.SHA256SUMS`, and judged by
   `golden-published` beside the others.
 
 ### Fixed
