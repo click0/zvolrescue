@@ -409,8 +409,14 @@ recipe_debian12() {
     rounds 0 3
     feature_active encryption
     feature_active zstd_compress
+    # Or the build is not the satellite it says. This zdb prints no mark
+    # on a gang block's DVA, so a volume's cannot be counted as
+    # gang_blocks counts them: what it does count is every gang block
+    # pointer of the pool, and ganging was forced for one volume.
     after_export() {
-        say "vm/disk-gang: $(gang_blocks vm/disk-gang) gang block(s) among its data blocks, vm/disk-16k: $(gang_blocks vm/disk-16k)"
+        n=$(zdbe -bb "$POOL" 2>/dev/null | awk '/ganged count:/ { print $3; exit }')
+        say "gang block pointers in the pool, as zdb -bb counts them: ${n:-not counted}"
+        [ "${n:-0}" -gt 0 ] || die "no gang block in the pool: ganging was not forced"
     }
 }
 # At scale (stage 3): thousands of datasets, for what reading them takes.
