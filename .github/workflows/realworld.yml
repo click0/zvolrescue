@@ -510,7 +510,7 @@ jobs:
         env:
           ONLY: ${{ github.event.inputs.only }}
         run: |
-          all="removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 scale large cryptoff gang"
+          all="removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 scale large cryptoff gang parity"
           picked=""
           for s in $all; do case " $ONLY " in *" sat-$s "*) picked="$picked $s" ;; esac; done
           # All of them for `satellites` or an empty `only`; none when

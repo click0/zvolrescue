@@ -34,6 +34,8 @@
 #   gang        one raidz2 and nothing beside it, with volumes and a
 #               filesystem of gang blocks: of one piece and of many,
 #               checksummed and encrypted with no checksum
+#   parity      a raidz3 beside a dRAID of double parity whose distributed
+#               spare is at work, a replacing on it that did not finish
 #
 # Every satellite holds the same few datasets — a volume of 8K blocks
 # with content lz4 shrinks, one of 16K blocks of the keystream, a
@@ -649,14 +651,49 @@ recipe_gang() {
     }
 }
 
+# The parities the golden pool does not have, side by side: a raidz3,
+# and a dRAID of double parity with a distributed spare. The spare is
+# put to work — a child taken offline, written past, and rebuilt onto
+# the spare's slices, which lie on the dRAID's other children — and
+# another child is being replaced when the pool is exported.
+recipe_parity() {
+    DESCRIPTION="A raidz3 of five disks beside a dRAID of double parity (\`draid2:2d:7c:1s\`: seven children, groups of two data and two parity, one distributed spare). On the dRAID, the third child taken offline after round 0, written past for a round, and replaced by the distributed spare after round 1 (\`spare-2\`: a sequential rebuild onto \`draid2-1-0\`, whose slices lie on the other children, waited for with the scrub that follows it; the disk left offline and stale); after round 2 the sixth child replaced by a new disk with the resilver held still (\`zfs_scan_suspend_progress\`), so that the pool is exported with \`replacing-5\` unfinished — the new disk holding only what was written after. Every device of both slots is a member (\`t1-draid2-5.1\` is the new disk); the distributed spare is no device."
+    R3="raidz3-0 raidz3-1 raidz3-2 raidz3-3 raidz3-4"
+    D2="draid2-0 draid2-1 draid2-2 draid2-3 draid2-4 draid2-5 draid2-6"
+    ALL="$R3 $D2 new-0"
+    make_members 256M $ALL
+    create raidz3 $(paths $R3) draid2:2d:7c:1s $(paths $D2)
+    common_datasets; initial_fill
+    at_round() {
+        case $1 in
+            0) zpool offline "$POOL" "$OUT/members/draid2-2.img" ;;
+            1) say "draid2-2 rebuilt onto the distributed spare"
+               zpool replace -s "$POOL" "$OUT/members/draid2-2.img" draid2-1-0
+               zpool wait -t resilver "$POOL"
+               while zpool status "$POOL" | grep -Eq '(rebuild|resilver) in progress'; do sleep 1; done
+               # The scrub a rebuild is followed by: it checks what the
+               # rebuild, which reads no checksum, wrote.
+               sleep 2; zpool wait -t scrub "$POOL" ;;
+            2) tunable zfs_scan_suspend_progress 1 scan_suspend_progress
+               zpool replace "$POOL" "$OUT/members/draid2-5.img" "$OUT/members/new-0.img" ;;
+        esac
+    }
+    HISTORY_NOTE="After round 0, \`draid2-2\` taken offline; after round 1, replaced by the distributed spare \`draid2-1-0\` (\`zpool replace -s\`), the rebuild and its scrub waited for; after round 2, \`draid2-5\` replaced by \`new-0\` with the scan suspended."
+    rounds 0 3
+    feature_active draid
+    zpool status "$POOL" | grep -q 'spare-2' || die "no spare-2 in the pool"
+    zpool status "$POOL" | grep -Eq 'draid2-1-0 +INUSE' || die "the distributed spare is not in use"
+    zpool status "$POOL" | grep -q 'replacing-5' || die "no replacing-5 in the pool: the resilver finished"
+}
+
 freebsd_detach() {
     while read -r m md; do mdconfig -d -u "$md"; done < "$OUT/mds.txt"
 }
 
 # ---------------------------------------------------------------- build
 case $NAME in
-    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang) ;;
-    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang)" ;;
+    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang|parity) ;;
+    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang parity)" ;;
 esac
 MAP=""
 say "$POOL ($TAG)"
@@ -668,7 +705,7 @@ say "oracle"
 oracle_imported
 oracle_exported
 [ "$NAME" != slog ] || slog_replayed
-[ "$NAME" != spare ] || tunable zfs_scan_suspend_progress 0 scan_suspend_progress
+case $NAME in spare|parity) tunable zfs_scan_suspend_progress 0 scan_suspend_progress ;; esac
 [ "$NAME" != freebsd ] || freebsd_detach
 # The ballast's zeros, written out to the members, made holes again: the
 # same bytes, and the room on the runner's disk back.
