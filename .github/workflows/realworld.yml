@@ -510,7 +510,7 @@ jobs:
         env:
           ONLY: ${{ github.event.inputs.only }}
         run: |
-          all="removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 scale large"
+          all="removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 scale large cryptoff"
           picked=""
           for s in $all; do case " $ONLY " in *" sat-$s "*) picked="$picked $s" ;; esac; done
           # All of them for `satellites` or an empty `only`; none when
@@ -574,8 +574,13 @@ jobs:
           members=$(ls members/*.img)
           while read -r sha name; do
             vol=${name%@export}
+            case $(awk -F'\t' -v v="$vol" '$1 == v && $2 == "keyformat" { print $3 }' oracle/zfs-get-all.txt) in
+              raw) key="--key raw:$PWD/oracle/keys/raw.key" ;;
+              passphrase) key="--key passphrase:$PWD/oracle/keys/passphrase.txt" ;;
+              *) key="" ;;
+            esac
             set +e
-            "$GITHUB_WORKSPACE/target/release/zvolrescue" -q dump "$vol" $members -o /var/tmp/baseline.img 2>/var/tmp/baseline.err; code=$?
+            "$GITHUB_WORKSPACE/target/release/zvolrescue" -q dump "$vol" $members $key -o /var/tmp/baseline.img 2>/var/tmp/baseline.err; code=$?
             set -e
             got=$(sha256sum /var/tmp/baseline.img 2>/dev/null | cut -d' ' -f1)
             if [ "$code" = 0 ] && [ "$got" = "$sha" ]; then echo "ok        $vol"

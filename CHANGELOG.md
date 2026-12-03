@@ -13,6 +13,25 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
+## Unreleased
+
+### Added
+
+* **A satellite of encrypted datasets with their checksums off.**
+  `build-satellite.sh cryptoff` makes a mirror beside a raidz1 and, on
+  them, what v0.9.19 learned to read and no published image held:
+  volumes and a filesystem that are encrypted and have `checksum=off`,
+  under a raw key (aes-256-gcm) and under a passphrase (aes-256-ccm),
+  one of them with content lz4 shrinks, one of `checksum=noparity`
+  where `zfs create` takes it, and one written with ganging forced for
+  its writes alone, so that some of its blocks are gang blocks, whose
+  pieces have pointers with neither checksum nor MAC of their own. Its
+  manifests, in zvolrescue-testdata, are stated from ZFS redundancy: a
+  half of a mirrored block and a column of a raidz block overwritten,
+  every piece of a block, and the written space of the mirror's first
+  member, of a raidz member and of both. The `satellites` jobs of
+  `realworld.yml` build it (`only: sat-cryptoff`).
+
 ## v0.9.19 — 2026-12-01
 
 **Every program is judged against what OpenZFS says of the pools it made.**

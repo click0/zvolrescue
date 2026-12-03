@@ -29,6 +29,8 @@
 #               as its installer lays them out (run on FreeBSD)
 #   scale       a pool of thousands of datasets, held out of regular runs
 #   large       a volume of 10 GiB of content ZFS compresses, held out
+#   cryptoff    encrypted datasets with their checksums off, on a mirror
+#               beside a raidz1, one volume written with ganging forced
 #
 # Every satellite holds the same few datasets — a volume of 8K blocks
 # with content lz4 shrinks, one of 16K blocks of the keystream, a
@@ -75,7 +77,7 @@ wait_vols() { for v in $VOLS; do wait_dev "$(zvol_dev "$POOL/$v")"; done; }
 
 kind_of() {
     case $1 in
-        vm/disk-8k|vm/disk-small|vm/disk-sync) echo text ;;
+        vm/disk-8k|vm/disk-small|vm/disk-sync|enc/disk-off-lz4) echo text ;;
         *) echo stream ;;
     esac
 }
@@ -479,14 +481,92 @@ recipe_large() {
     HISTORY_NOTE="After the rounds, \`ballast\` created with 4.5 GiB of zeros in a file, then \`vm/big\` created and written whole, then three runs of 4 MiB of the keystream over it at 4094 MiB, 6 GiB and its last 4 MiB, a TXG each, then \`ballast\` destroyed; \`vm/big\` has no snapshot."
 }
 
+# Encrypted, and no checksum: a block's pointer says nothing of its
+# bytes, and the MAC in it is all that tells one copy of the block from
+# another. What `checksum=off` gives a reader to go by where the dataset
+# is encrypted, on the two kinds of redundancy that have a choice to
+# make: the sides of a mirror, and what a raidz's parity rebuilds.
+gang_blocks() { # gang_blocks VOLUME: its level-0 pointers that are gang blocks, the pool exported
+    zdbe -dddddd "$POOL/$1" 1 2>/dev/null | grep -cE '^ +[0-9a-f]+ +L0 +([0-9]+:[0-9a-f]+:[0-9a-f]+G? +)*[0-9]+:[0-9a-f]+:[0-9a-f]+G ' || true
+}
+recipe_cryptoff() {
+    ALL="mirror-0a mirror-0b raidz1-0 raidz1-1 raidz1-2"
+    make_members 256M $ALL
+    create mirror $(paths mirror-0a mirror-0b) raidz1 $(paths raidz1-0 raidz1-1 raidz1-2)
+    common_datasets
+    # Keys of the encrypted datasets (they protect nothing).
+    stream rawkey 32 > "$OUT/oracle/keys/raw.key"
+    printf '%s\n' "satellite passphrase for tests" > "$OUT/oracle/keys/passphrase.txt"
+    zfs create -o encryption=aes-256-gcm -o keyformat=raw -o keylocation="file://$OUT/oracle/keys/raw.key" "$POOL/enc"
+    zfs create -o encryption=aes-256-ccm -o keyformat=passphrase -o keylocation="file://$OUT/oracle/keys/passphrase.txt" "$POOL/encpw"
+    zfs create -s -V 24M -b 16K -o checksum=off -o compression=off "$POOL/enc/disk-off"
+    zfs create -s -V 24M -b 8K  -o checksum=off -o compression=lz4 "$POOL/enc/disk-off-lz4"
+    zfs create -s -V 24M -b 16K -o checksum=off -o compression=off "$POOL/enc/disk-gang"
+    zfs create -s -V 24M -b 16K -o checksum=off -o compression=off "$POOL/encpw/disk-off"
+    zfs create -o checksum=off "$POOL/enc/fs-off"
+    VOLS="$VOLS enc/disk-off enc/disk-off-lz4 enc/disk-gang encpw/disk-off"
+    # `noparity` is `off` under another code, and the property's table
+    # holds it; whether `zfs create` takes it is this OpenZFS's to say.
+    if zfs create -s -V 24M -b 16K -o checksum=noparity -o compression=off "$POOL/enc/disk-noparity" 2>/dev/null; then
+        VOLS="$VOLS enc/disk-noparity"
+        noparity="\`enc/disk-noparity\`, the same under \`checksum=noparity\`, which is \`off\` under another code"
+    else
+        noparity="no volume of \`checksum=noparity\`, which \`zfs create\` of this OpenZFS does not take"
+    fi
+    DESCRIPTION="A mirror beside a raidz1, and on them datasets that are encrypted and have no checksum, where the MAC in a block's pointer is all that tells one copy of the block from another: under \`enc\` (aes-256-gcm, a raw key) \`enc/disk-off\` (16K blocks of the keystream), \`enc/disk-off-lz4\` (8K blocks of content lz4 shrinks), \`enc/disk-gang\` (16K blocks written with ganging forced, so that some are gang blocks, whose pieces have pointers of their own with no checksum and no MAC), $noparity, and the filesystem \`enc/fs-off\`; under \`encpw\` (aes-256-ccm, a passphrase) \`encpw/disk-off\`. \`vm/disk-8k\`, \`vm/disk-16k\` and \`fs\` are as in every satellite, checksummed and not encrypted. The keys are in \`keys/\`."
+    # Ganging is forced for the writes of one volume and no other: what
+    # was written before is synced first, and the volume's own writes
+    # before the force is lifted.
+    fill() {
+        case $1 in
+            enc/disk-gang)
+                txg_sync
+                tunable metaslab_force_ganging 16384 metaslab.force_ganging
+                tunable metaslab_force_ganging_pct 50 metaslab.force_ganging_pct ;;
+        esac
+        "$(kind_of "$1")" "$1@$3" "$2" | dd of="$(zvol_dev "$POOL/$1")" bs=1M seek="$3" conv=notrunc status=none
+        case $1 in
+            enc/disk-gang)
+                txg_sync
+                tunable metaslab_force_ganging 16777217 metaslab.force_ganging
+                tunable metaslab_force_ganging_pct 3 metaslab.force_ganging_pct ;;
+        esac
+    }
+    initial_fill
+    mkdir -p "/$POOL/enc/fs-off/dir"
+    i=0; while [ $i -lt 8 ]; do
+        text "encfile$i" $((2000 + i * i * 9001)) > "/$POOL/enc/fs-off/t$i.txt"
+        stream "encbin$i" $((4096 + i * 150000)) > "/$POOL/enc/fs-off/dir/b$i"
+        i=$((i+1))
+    done
+    txg_sync
+    at_round() {
+        stream "encround$1" 300000 > "/$POOL/enc/fs-off/r$1.bin"
+    }
+    HISTORY_NOTE="The encrypted volumes filled and written to with the others, \`enc/disk-gang\` with \`metaslab_force_ganging\` at 16K for its writes alone; \`enc/fs-off\` given eight text files and eight of the keystream, up to 1 MiB, and a file of 300 KB after every round."
+    rounds 0 3
+    feature_active encryption
+    for v in enc/disk-off enc/disk-off-lz4 enc/disk-gang encpw/disk-off enc/fs-off; do
+        [ "$(zfs get -H -o value checksum "$POOL/$v")" = off ] || die "$v has a checksum"
+        [ "$(zfs get -H -o value encryption "$POOL/$v")" != off ] || die "$v is not encrypted"
+    done
+    # Or the build is not the satellite it says: read off the exported
+    # members, as the oracle is.
+    after_export() {
+        n=$(gang_blocks enc/disk-gang)
+        say "enc/disk-gang: $n gang block(s) among its data blocks, enc/disk-off: $(gang_blocks enc/disk-off)"
+        [ "$n" -gt 0 ] || die "no gang block in enc/disk-gang: ganging was not forced"
+    }
+}
+
 freebsd_detach() {
     while read -r m md; do mdconfig -d -u "$md"; done < "$OUT/mds.txt"
 }
 
 # ---------------------------------------------------------------- build
 case $NAME in
-    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large) ;;
-    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large)" ;;
+    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff) ;;
+    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff)" ;;
 esac
 MAP=""
 say "$POOL ($TAG)"
