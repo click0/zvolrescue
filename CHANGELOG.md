@@ -30,7 +30,44 @@ tagged. `v0.7.1` is the release that carries those six.
   half of a mirrored block and a column of a raidz block overwritten,
   every piece of a block, and the written space of the mirror's first
   member, of a raidz member and of both. The `satellites` jobs of
-  `realworld.yml` build it (`only: sat-cryptoff`).
+  `realworld.yml` build it (`only: sat-cryptoff`). Built on the
+  ubuntu-26.04 runner with OpenZFS 2.4.1, which takes
+  `checksum=noparity`, it has 521 gang blocks in the volume made for
+  them and none in the others, and passed its 7 manifests at the first
+  build. That the runs take the path they are there for is read off the
+  tool's trace, not off their verdicts: with the mirror's first member
+  overwritten, 294 of `enc/disk-off`'s blocks failed their MAC on the
+  copy read first and opened on the other, and 117 gang blocks were
+  read again without that member; with a raidz member overwritten, the
+  MAC refused 470 readings of that volume's blocks — the columns as
+  they came, and the rebuildings that distrusted the wrong one — before
+  parity gave the block, and 254 gang blocks were read again. The
+  pieces of each of its gang blocks lie on one top-level vdev, so
+  pieces gone wrong on two members are still held by the reader's
+  tests alone. Published as `sat-cryptoff-v1` (262 MB), pinned in
+  `tests/golden/sat-cryptoff-v1.SHA256SUMS`, and judged by
+  `golden-published` beside the others.
+
+### Fixed
+
+* **A gang header on a raidz is rebuilt from parity under its own
+  checksum.** The header of a gang block was read as its columns came,
+  with parity asked only for a column that did not read at all: where a
+  member held other bytes than the pool's, the header's checksum
+  failed, nothing looked for the column to distrust, and the block was
+  lost with it — within the raidz's redundancy — unless the header's
+  second copy was better off. A test had pinned that as a limitation,
+  "so that changing it is a decision and not a slip". The satellite
+  above is what decided it: with one raidz member overwritten, 131
+  readings of gang headers on the raidz failed their checksum, and the
+  blocks were read through the headers' other copies — each of the
+  volume's 521 gang headers has its second copy on the other top-level
+  vdev, and a pool of one raidz has no other. A header that does not
+  verify is now read again with each
+  member that served it left unasked in turn, that member's column
+  rebuilt from parity, until its checksum agrees. Parity is still not
+  read for a header that verifies as it comes, and a header with two
+  columns wrong at once is refused as before.
 
 ## v0.9.19 — 2026-12-01
 

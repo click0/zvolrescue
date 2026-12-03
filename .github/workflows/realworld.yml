@@ -775,6 +775,7 @@ jobs:
           - { tag: sat-nofeatures-v1, oracle: sat-nofeatures }
           - { tag: sat-v28-v1, oracle: sat-v28 }
           - { tag: sat-freebsd-v1, oracle: sat-freebsd }
+          - { tag: sat-cryptoff-v1, oracle: sat-cryptoff }
           - { tag: sat-scale-v1, oracle: sat-scale, held: true }
           - { tag: sat-large-v1, oracle: sat-large, held: true, room: true }
     env:
