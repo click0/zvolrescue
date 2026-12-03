@@ -27,6 +27,10 @@
 #   v28         a pool of version 28, before feature flags
 #   freebsd     made on FreeBSD with its base OpenZFS, on GPT partitions
 #               as its installer lays them out (run on FreeBSD)
+#   freebsd14   the same made by OpenZFS 2.2 (run on FreeBSD 14)
+#   debian12    a mirror beside a raidz2 made by OpenZFS 2.1, with an
+#               encrypted volume, one of zstd and one of gang blocks
+#               (run on Debian 12, its zfs-dkms)
 #   scale       a pool of thousands of datasets, held out of regular runs
 #   large       a volume of 10 GiB of content ZFS compresses, held out
 #   cryptoff    encrypted datasets with their checksums off, on a mirror
@@ -82,7 +86,7 @@ wait_vols() { for v in $VOLS; do wait_dev "$(zvol_dev "$POOL/$v")"; done; }
 
 kind_of() {
     case $1 in
-        vm/disk-8k|vm/disk-small|vm/disk-sync|enc/disk-off-lz4) echo text ;;
+        vm/disk-8k|vm/disk-small|vm/disk-sync|vm/disk-zstd|enc/disk-off-lz4) echo text ;;
         *) echo stream ;;
     esac
 }
@@ -368,6 +372,46 @@ recipe_freebsd() {
     create raidz1 gpt/fbsd0 gpt/fbsd1 gpt/fbsd2
     common_datasets; initial_fill
     rounds 0 3
+}
+# Made by an older OpenZFS (stage 3): the pools of the older feature
+# sets above were made by the newest one, told to hold back. These are
+# made by the old code itself, on the systems that still ship it.
+openzfs_is() { # openzfs_is MAJOR.MINOR: or the build is not the satellite it says
+    v=$(zfs version 2>/dev/null | head -1)
+    case $v in zfs-"$1".*) ;; *) die "$NAME is made by OpenZFS $1, and this is $v" ;; esac
+}
+recipe_freebsd14() {
+    openzfs_is 2.2
+    recipe_freebsd
+}
+recipe_debian12() {
+    [ "$os" = Linux ] || die "the debian12 satellite is made on Debian 12 (its zfs-dkms)"
+    openzfs_is 2.1
+    DESCRIPTION="A mirror beside a raidz2 made on $(. /etc/os-release && echo "$PRETTY_NAME") with the OpenZFS it ships as \`zfs-dkms\` ($(zfs version 2>/dev/null | head -1)): the pool, its features and every block of it as that code writes them. Beside every satellite's datasets, \`vm/disk-zstd\` (8K blocks, zstd), \`vm/disk-gang\` (16K blocks written with \`metaslab_force_ganging\` at 16K, so that some are gang blocks as this OpenZFS lays them out: a header of 512 bytes and up to three pieces), and under \`enc\` (aes-256-gcm, a raw key) \`enc/disk\` (16K blocks, sha256). The key is in \`keys/\`."
+    ALL="mirror-0a mirror-0b raidz2-0 raidz2-1 raidz2-2 raidz2-3"
+    make_members 256M $ALL
+    create mirror $(paths mirror-0a mirror-0b) raidz2 $(paths raidz2-0 raidz2-1 raidz2-2 raidz2-3)
+    common_datasets
+    stream rawkey 32 > "$OUT/oracle/keys/raw.key"
+    zfs create -o encryption=aes-256-gcm -o keyformat=raw -o keylocation="file://$OUT/oracle/keys/raw.key" "$POOL/enc"
+    zfs create -s -V 24M -b 16K -o checksum=sha256 -o compression=off "$POOL/enc/disk"
+    zfs create -s -V 24M -b 8K  -o checksum=fletcher4 -o compression=zstd "$POOL/vm/disk-zstd"
+    zfs create -s -V 24M -b 16K -o checksum=fletcher4 -o compression=off "$POOL/vm/disk-gang"
+    VOLS="$VOLS enc/disk vm/disk-zstd vm/disk-gang"
+    # Ganging is forced for the writes of one volume and no other.
+    fill() {
+        case $1 in vm/disk-gang) force_ganging 16384 100 ;; esac
+        "$(kind_of "$1")" "$1@$3" "$2" | dd of="$(zvol_dev "$POOL/$1")" bs=1M seek="$3" conv=notrunc status=none
+        case $1 in vm/disk-gang) force_ganging 16777217 3 ;; esac
+    }
+    initial_fill
+    HISTORY_NOTE="\`enc/disk\`, \`vm/disk-zstd\` and \`vm/disk-gang\` filled and written to with the others, the last with \`metaslab_force_ganging\` at 16K for its writes alone."
+    rounds 0 3
+    feature_active encryption
+    feature_active zstd_compress
+    after_export() {
+        say "vm/disk-gang: $(gang_blocks vm/disk-gang) gang block(s) among its data blocks, vm/disk-16k: $(gang_blocks vm/disk-16k)"
+    }
 }
 # At scale (stage 3): thousands of datasets, for what reading them takes.
 recipe_scale() {
@@ -692,8 +736,8 @@ freebsd_detach() {
 
 # ---------------------------------------------------------------- build
 case $NAME in
-    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang|parity) ;;
-    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang parity)" ;;
+    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang|parity|freebsd14|debian12) ;;
+    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang parity freebsd14 debian12)" ;;
 esac
 MAP=""
 say "$POOL ($TAG)"
@@ -706,7 +750,7 @@ oracle_imported
 oracle_exported
 [ "$NAME" != slog ] || slog_replayed
 case $NAME in spare|parity) tunable zfs_scan_suspend_progress 0 scan_suspend_progress ;; esac
-[ "$NAME" != freebsd ] || freebsd_detach
+case $NAME in freebsd|freebsd14) freebsd_detach ;; esac
 # The ballast's zeros, written out to the members, made holes again: the
 # same bytes, and the room on the runner's disk back.
 [ "$NAME" != large ] || for m in $ALL; do fallocate --dig-holes "$OUT/members/$m.img"; done
