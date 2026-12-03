@@ -287,9 +287,10 @@ pub struct PoolReader<'a> {
     /// Keys of the encrypted dataset currently being read, if any.
     keys: RefCell<Option<DatasetKeys>>,
     /// A member left unasked for now, as if it were not there: set
-    /// while a gang block told by its MAC is read again past each of
-    /// the members that served it
-    /// ([`PoolReader::gang_past_one_member`]), and at no other time.
+    /// while a gang header that did not verify, or a gang block told by
+    /// its MAC that did not open, is read again past each of the
+    /// members that served it ([`PoolReader::read_gang`],
+    /// [`PoolReader::gang_past_one_member`]), and at no other time.
     unasked: Cell<Option<usize>>,
     /// Mappings of top-level vdevs that were removed, by vdev id (F-69).
     /// It starts with what the pool's newest configuration says, when
@@ -2047,44 +2048,70 @@ impl<'a> PoolReader<'a> {
                 )
             }
         };
-        let mut header = None;
-        let mut last = ReadError::NoMember;
-        for (device, candidate) in self.candidates_on(dva.vdev, dva.offset, header_size, 0) {
-            match candidate {
-                Ok(mut buf) => {
-                    let mut status = verify(&buf);
-                    let mut size = header_size;
-                    if status != zfs_ondisk::checksum::ChecksumStatus::Ok
-                        && header_size > blkptr::GANG_HEADER_SIZE
-                    {
-                        // Written before the feature went active: a
-                        // 512-byte header at the start of the allocation.
-                        let old = verify(&buf[..blkptr::GANG_HEADER_SIZE]);
-                        if old == zfs_ondisk::checksum::ChecksumStatus::Ok {
-                            buf.truncate(blkptr::GANG_HEADER_SIZE);
-                            status = old;
-                            size = blkptr::GANG_HEADER_SIZE;
+        // The header from the first copy of it that verifies.
+        let read_header = || {
+            let mut last = ReadError::NoMember;
+            for (device, candidate) in self.candidates_on(dva.vdev, dva.offset, header_size, 0) {
+                match candidate {
+                    Ok(mut buf) => {
+                        let mut status = verify(&buf);
+                        let mut size = header_size;
+                        if status != zfs_ondisk::checksum::ChecksumStatus::Ok
+                            && header_size > blkptr::GANG_HEADER_SIZE
+                        {
+                            // Written before the feature went active: a
+                            // 512-byte header at the start of the allocation.
+                            let old = verify(&buf[..blkptr::GANG_HEADER_SIZE]);
+                            if old == zfs_ondisk::checksum::ChecksumStatus::Ok {
+                                buf.truncate(blkptr::GANG_HEADER_SIZE);
+                                status = old;
+                                size = blkptr::GANG_HEADER_SIZE;
+                            }
                         }
+                        trace!(
+                            "gang",
+                            "header @ vdev {} off {:#x} device {device:?} (depth {depth}): {size} bytes, checksum {}",
+                            dva.vdev,
+                            dva.offset,
+                            status.as_str()
+                        );
+                        if status == zfs_ondisk::checksum::ChecksumStatus::Ok {
+                            return Ok(buf);
+                        }
+                        last = ReadError::Gang(format!("header checksum {}", status.as_str()));
                     }
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        };
+        let asked_before = self.reads.borrow().clone();
+        let mut header = read_header();
+        // A copy that reads and is not the header. On a mirror every
+        // side has been tried. On a raidz or a dRAID the copy is its
+        // columns as they read, and parity was asked only for a column
+        // that did not read at all: a column that is some member's other
+        // bytes cost the header, and with it the block, within the
+        // vdev's redundancy. The header says which reading is it — its
+        // checksum is its own — so it is read again with each member
+        // that served it left unasked in turn, that member's column
+        // rebuilt from parity.
+        if header.is_err() && self.unasked.get().is_none() {
+            for device in self.asked_since(&asked_before) {
+                self.unasked.set(Some(device));
+                let again = read_header();
+                self.unasked.set(None);
+                if again.is_ok() {
                     trace!(
                         "gang",
-                        "header @ vdev {} off {:#x} device {device:?} (depth {depth}): {size} bytes, checksum {}",
-                        dva.vdev,
-                        dva.offset,
-                        status.as_str()
+                        "  the header verifies with device {device} left unasked"
                     );
-                    if status == zfs_ondisk::checksum::ChecksumStatus::Ok {
-                        header = Some(buf);
-                        break;
-                    }
-                    last = ReadError::Gang(format!("header checksum {}", status.as_str()));
+                    header = again;
+                    break;
                 }
-                Err(e) => last = e,
             }
         }
-        let Some(header) = header else {
-            return Err(last);
-        };
+        let header = header?;
         let children = blkptr::parse_gang_header(&header, bp.endian)?;
         let mut out = Vec::with_capacity(bp.psize as usize);
         for (i, child) in children.iter().enumerate() {
@@ -2141,6 +2168,18 @@ impl<'a> PoolReader<'a> {
         Ok(out)
     }
 
+    /// The members that have served a read since `before`, the count of
+    /// reads each had served then.
+    fn asked_since(&self, before: &[u64]) -> Vec<usize> {
+        self.reads
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|&(i, &n)| n > before.get(i).copied().unwrap_or(0))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// A gang block told by its MAC ([`PoolReader::verify`]) that did
     /// not open as its pieces first read: the block read again with one
     /// member left unasked, each member that served the first reading
@@ -2168,17 +2207,9 @@ impl<'a> PoolReader<'a> {
         if self.unasked.get().is_some() {
             return None;
         }
-        let asked: Vec<usize> = self
-            .reads
-            .borrow()
-            .iter()
-            .enumerate()
-            .filter(|&(i, &n)| n > before.get(i).copied().unwrap_or(0))
-            .map(|(i, _)| i)
-            .collect();
         let keys = self.keys.borrow();
         let keys = keys.as_ref()?;
-        for device in asked {
+        for device in self.asked_since(before) {
             self.unasked.set(Some(device));
             let read = self.read_gang(dva, bp, depth);
             self.unasked.set(None);
@@ -2854,6 +2885,88 @@ mod tests {
                     "checksum {cksum}, damage {damage:?}: {e}"
                 );
             }
+        }
+    }
+
+    /// A gang header on a raidz, one of whose columns reads and is not
+    /// the header's: its own checksum says so, and parity rebuilds it,
+    /// as for any block. The header was read as its columns came, with
+    /// parity asked only for a column that did not read at all — a
+    /// member that held other bytes cost the block, within the raidz's
+    /// redundancy, wherever the header's other copy was no better off.
+    #[test]
+    fn a_gang_header_on_a_raidz_is_rebuilt_from_parity_under_its_own_checksum() {
+        const HEADER: u64 = 0x4_0000;
+        let at = |piece: usize| 0x2_0000u64 + piece as u64 * 0x1000;
+        let a = striped_by_hand("raidz", 3, 1, None);
+        let data: Vec<u8> = (0..2048u32).map(|i| (i * 11 % 251) as u8).collect();
+        let pieces: Vec<[u8; blkptr::SIZE]> = (0..2)
+            .map(|i| {
+                let piece = &data[i * 1024..(i + 1) * 1024];
+                Builder::new()
+                    .dva(0, 0, at(i), 2048, false)
+                    .sizes(1024, 1024)
+                    .props(2, 7, 0, 0)
+                    .births(100, 100, 1)
+                    .cksum(fletcher4(piece, Endian::Little))
+                    .bytes(Endian::Little)
+            })
+            .collect();
+        let mut header = vec![0u8; blkptr::GANG_HEADER_SIZE];
+        for (i, p) in pieces.iter().enumerate() {
+            header[i * blkptr::SIZE..(i + 1) * blkptr::SIZE].copy_from_slice(p);
+        }
+        zfs_ondisk::checksum::seal_embedded(&mut header, [0, HEADER, 100, 0]);
+        let raw = Builder::new()
+            .dva(0, 0, HEADER, 1024, true)
+            .sizes(2048, 2048)
+            .props(2, 7, ot::ZVOL, 0)
+            .births(100, 100, 1)
+            .cksum(fletcher4(&data, Endian::Little))
+            .bytes(Endian::Little);
+        let bp = BlkPtr::parse(&raw, Endian::Little).unwrap();
+        let place = |images: &mut [Vec<u8>], offset: u64, bytes: &[u8], wrong: Option<u64>| {
+            let m = raidz::map(offset, bytes.len() as u64, 9, 3, 1);
+            let mut from = 0usize;
+            let cols: Vec<Vec<u8>> = m
+                .data()
+                .iter()
+                .map(|c| {
+                    let col = bytes[from..from + c.size as usize].to_vec();
+                    from += c.size as usize;
+                    col
+                })
+                .collect();
+            let parity = raidz::generate_parity(&cols, 1);
+            for (c, bytes) in m.parity().iter().zip(parity.iter()) {
+                crate::fixture::write_at_dva(&mut images[c.devidx as usize], c.offset, bytes);
+            }
+            for (c, bytes) in m.data().iter().zip(cols.iter()) {
+                let mut bytes = bytes.clone();
+                if Some(c.devidx) == wrong {
+                    bytes.iter_mut().for_each(|b| *b ^= 0xff);
+                }
+                crate::fixture::write_at_dva(&mut images[c.devidx as usize], c.offset, &bytes);
+            }
+        };
+        let header_member = raidz::map(HEADER, 512, 9, 3, 1).data()[0].devidx;
+        for wrong in [None, Some(header_member)] {
+            let mut images = vec![vec![0u8; 5 << 20]; 3];
+            place(&mut images, HEADER, &header, wrong);
+            for i in 0..2 {
+                place(&mut images, at(i), &data[i * 1024..(i + 1) * 1024], None);
+            }
+            let sources: Vec<MemSource> = images.into_iter().map(MemSource::new).collect();
+            let devs: Vec<Option<&dyn BlockSource>> = sources
+                .iter()
+                .map(|s| Some(s as &dyn BlockSource))
+                .collect();
+            let reader = PoolReader::new(&a, devs);
+            let block = reader
+                .read_block(&bp, false)
+                .unwrap_or_else(|e| panic!("header column wrong on {wrong:?}: {e}"));
+            assert_eq!(block.data, data, "header column wrong on {wrong:?}");
+            assert_eq!(block.verify, Verify::Ok);
         }
     }
 
@@ -4200,16 +4313,20 @@ mod tests {
             );
         }
 
-        /// A silently corrupted *data* column under the header is not
-        /// healed: the unverified path reconstructs lost columns but does
-        /// not search for a bad one, and the header's own checksum is
-        /// what catches it. The result is a clean gang error. This pins
-        /// that limitation, so that changing it is a decision and not a
-        /// slip — and it pins the other half of the lazy-parity rule:
-        /// the same damage on a *parity* column of a healthy row is
-        /// never even read.
+        /// A silently corrupted *data* column under the header is healed
+        /// from parity: the header's own checksum is what catches it,
+        /// and the header is read again with the member that served the
+        /// column left unasked. Until v0.9.19 it was not — the
+        /// unverified path rebuilt lost columns and did not look for a
+        /// bad one — and this test pinned that as a limitation, "so that
+        /// changing it is a decision and not a slip". The decision: a
+        /// pool a kernel made showed gang headers saved from it only by
+        /// their second copy lying on another top-level vdev, which a
+        /// pool of one raidz does not have. The other half of the
+        /// lazy-parity rule stands: the same damage on a *parity* column
+        /// of a healthy row is never even read.
         #[test]
-        fn gang_header_with_a_silently_bad_column_is_a_clean_error() {
+        fn gang_header_with_a_silently_bad_column_is_rebuilt_from_parity() {
             let (s, bp) = build_raidz2();
             let m = zfs_ondisk::raidz::map(bp.dva[0].offset, 4096, 12, 4, 2);
             let corrupt = |s: &mut [MemSource], c: &zfs_ondisk::raidz::Column| {
@@ -4225,10 +4342,17 @@ mod tests {
             let (a, devs) = degraded(&sp, &present);
             let block = PoolReader::new(&a, devs).read_block(&bp, false).unwrap();
             assert_eq!(block.data, payload());
-            // Data column bad: the header checksum fails and nothing
-            // goes looking for which column to distrust.
+            // Data column bad: the header checksum fails, and the header
+            // read without that member is the header.
             let mut sd = s.clone();
             corrupt(&mut sd, &m.data()[0]);
+            let (a, devs) = degraded(&sd, &present);
+            let block = PoolReader::new(&a, devs).read_block(&bp, false).unwrap();
+            assert_eq!(block.data, payload());
+            // The data column and the parity that would rebuild it both
+            // bad: one member at a time does not find it, and the error
+            // is the header's, clean as before.
+            corrupt(&mut sd, &m.parity()[0]);
             let (a, devs) = degraded(&sd, &present);
             let err = PoolReader::new(&a, devs)
                 .read_block(&bp, false)
