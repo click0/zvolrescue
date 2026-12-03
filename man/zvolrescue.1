@@ -489,8 +489,9 @@ An encrypted block is verified all the same: its MAC is in the
 pointer, and with the key the copy that opens under it is the block
 \(em the other side of a mirror or what parity rebuilds is tried for
 one that does not, and the block is counted with the verified.
-A gang block that does not open is read again with each member that
-served it left unasked in turn.
+A gang block that does not open is read again with the members that
+served it left unasked: one at a time, then two and three at once, as
+many as a raidz3 can lose.
 A hole is written as one and hashed as zeros, at the rate a hash
 goes; a volume that ends in a hole of a gibibyte or more \(em a thin
 one, mostly \(em is said to before the run begins, since no block is

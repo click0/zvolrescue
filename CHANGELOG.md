@@ -63,11 +63,22 @@ tagged. `v0.7.1` is the release that carries those six.
   blocks were read through the headers' other copies — each of the
   volume's 521 gang headers has its second copy on the other top-level
   vdev, and a pool of one raidz has no other. A header that does not
-  verify is now read again with each
-  member that served it left unasked in turn, that member's column
-  rebuilt from parity, until its checksum agrees. Parity is still not
-  read for a header that verifies as it comes, and a header with two
-  columns wrong at once is refused as before.
+  verify is now read again with the members that served it left
+  unasked, their columns rebuilt from parity, until its checksum
+  agrees: one member at a time, then — the parity that rebuilt a column
+  may be some member's other bytes too — two and three at once, as many
+  as a raidz3 can lose. Parity is still not read for a header that
+  verifies as it comes.
+* **A gang block told by its MAC is read past two and three members at
+  once.** v0.9.19 read such a block — encrypted, with no checksum, its
+  pieces named by pointers that verify nothing — again with each member
+  that served it left unasked in turn, which finds one member holding
+  other bytes than the pool's and not two, though a raidz2 can lose
+  two. The members left unasked are now a set: each one, then each two,
+  then each three of the members asked so far, those a reading past
+  others brought in among them, smallest set first and the set the last
+  block needed before any; 64 readings a block at most. Pieces wrong on
+  one side of a mirror each, with no side whole, are still past it.
 
 ## v0.9.19 — 2026-12-01
 

@@ -227,6 +227,15 @@ const MAX_COMBREC_BYTES: u64 = 16 << 30;
 /// one: two vdevs being replaced at once, three sides each, is eight.
 const MAX_SIDE_CHOICES: usize = 16;
 
+/// Members a block is read past at once ([`PoolReader::past_members`]):
+/// as many as a raidz3 can lose.
+const MAX_UNASKED: usize = 3;
+
+/// Readings past members one block gets: every one, two and three of the
+/// seven members a block may have been served by, and a bound on what a
+/// block nothing makes whole can cost on a wider vdev.
+const MAX_UNASKED_TRIES: usize = 64;
+
 /// How far a row's combinatorial tries may go, `spent` of `max` gone and
 /// `rows_left` rows to try, this one among them: its part of what is
 /// left, and what the rows before it did not use.
@@ -286,12 +295,15 @@ pub struct PoolReader<'a> {
     salt: Cell<Option<Salt>>,
     /// Keys of the encrypted dataset currently being read, if any.
     keys: RefCell<Option<DatasetKeys>>,
-    /// A member left unasked for now, as if it were not there: set
+    /// Members left unasked for now, as if they were not there: set
     /// while a gang header that did not verify, or a gang block told by
-    /// its MAC that did not open, is read again past each of the
-    /// members that served it ([`PoolReader::read_gang`],
-    /// [`PoolReader::gang_past_one_member`]), and at no other time.
-    unasked: Cell<Option<usize>>,
+    /// its MAC that did not open, is read again past the members that
+    /// served it ([`PoolReader::past_members`]), and at no other time.
+    unasked: RefCell<Vec<usize>>,
+    /// The members the last such reading to succeed went past. A member
+    /// that holds other bytes than the pool's holds them under more
+    /// blocks than one, so the next search begins with these.
+    spoilers: RefCell<Vec<usize>>,
     /// Mappings of top-level vdevs that were removed, by vdev id (F-69).
     /// It starts with what the pool's newest configuration says, when
     /// the assembly was told, and takes the mapping of every MOS that is
@@ -616,7 +628,8 @@ impl<'a> PoolReader<'a> {
             dynamic_gang: Cell::new(dynamic_gang),
             salt: Cell::new(None),
             keys: RefCell::new(None),
-            unasked: Cell::new(None),
+            unasked: RefCell::new(Vec::new()),
+            spoilers: RefCell::new(Vec::new()),
             removed: RefCell::new(removed),
             former,
         }
@@ -942,7 +955,7 @@ impl<'a> PoolReader<'a> {
         size: usize,
     ) -> Result<Vec<u8>, ReadError> {
         let index = device.ok_or(ReadError::NoMember)?;
-        if self.unasked.get() == Some(index) {
+        if self.unasked.borrow().contains(&index) {
             return Err(ReadError::NoMember);
         }
         let dev = self
@@ -2093,22 +2106,19 @@ impl<'a> PoolReader<'a> {
         // that did not read at all: a column that is some member's other
         // bytes cost the header, and with it the block, within the
         // vdev's redundancy. The header says which reading is it — its
-        // checksum is its own — so it is read again with each member
-        // that served it left unasked in turn, that member's column
-        // rebuilt from parity.
-        if header.is_err() && self.unasked.get().is_none() {
-            for device in self.asked_since(&asked_before) {
-                self.unasked.set(Some(device));
-                let again = read_header();
-                self.unasked.set(None);
-                if again.is_ok() {
-                    trace!(
-                        "gang",
-                        "  the header verifies with device {device} left unasked"
-                    );
-                    header = again;
-                    break;
-                }
+        // checksum is its own — so it is read again with the members
+        // that served it left unasked, one at a time and then, the
+        // parity that rebuilt a column being some member's other bytes
+        // too, two and three, their columns rebuilt from what parity is
+        // left.
+        if header.is_err() {
+            if let Some((past, again)) = self.past_members(&asked_before, || read_header().ok()) {
+                trace!(
+                    "gang",
+                    "  the header verifies with {} left unasked",
+                    devices(&past)
+                );
+                header = Ok(again);
             }
         }
         let header = header?;
@@ -2180,53 +2190,103 @@ impl<'a> PoolReader<'a> {
             .collect()
     }
 
+    /// `read` again with members left unasked, until it gives something:
+    /// the members that have served a read since `before` (the count of
+    /// reads each had served when the first reading began), one at a
+    /// time, then two, then three — as many as a raidz3 can lose. The
+    /// members it ended on come back with what was read.
+    ///
+    /// This is for a reading that is known to be wrong and does not say
+    /// where: a gang header, which is read as its columns come, and a
+    /// gang block told by its MAC. With a member left out a mirror
+    /// gives its other side, a raidz or a dRAID rebuilds that member's
+    /// columns from parity, and another DVA is taken. A reading past
+    /// one member asks members the first did not — the parity that
+    /// rebuilt a column — and those join the ones to leave out, since
+    /// the parity may be some member's other bytes as well.
+    ///
+    /// The search begins with the members the last one ended on, and
+    /// stops at [`MAX_UNASKED_TRIES`] readings. Within one there is no
+    /// other: a reading past members is not itself read past more.
+    fn past_members<T>(
+        &self,
+        before: &[u64],
+        read: impl Fn() -> Option<T>,
+    ) -> Option<(Vec<usize>, T)> {
+        if !self.unasked.borrow().is_empty() {
+            return None;
+        }
+        let past = |set: &[usize]| {
+            *self.unasked.borrow_mut() = set.to_vec();
+            let got = read();
+            self.unasked.borrow_mut().clear();
+            got
+        };
+        let mut tried: Vec<Vec<usize>> = Vec::new();
+        let hint = self.spoilers.borrow().clone();
+        let asked = self.asked_since(before);
+        if !hint.is_empty() && hint.iter().any(|d| asked.contains(d)) {
+            if let Some(got) = past(&hint) {
+                return Some((hint, got));
+            }
+            tried.push(hint);
+        }
+        while tried.len() < MAX_UNASKED_TRIES {
+            // The smallest set not yet tried, of the members asked so
+            // far: the readings before this one may have asked more.
+            let asked = self.asked_since(before);
+            let set = (1..=MAX_UNASKED).find_map(|k| {
+                Combinations::new(asked.len(), k)
+                    .map(|c| c.into_iter().map(|i| asked[i]).collect::<Vec<_>>())
+                    .find(|set| !tried.contains(set))
+            })?;
+            if let Some(got) = past(&set) {
+                self.spoilers.borrow_mut().clone_from(&set);
+                return Some((set, got));
+            }
+            tried.push(set);
+        }
+        None
+    }
+
     /// A gang block told by its MAC ([`PoolReader::verify`]) that did
-    /// not open as its pieces first read: the block read again with one
-    /// member left unasked, each member that served the first reading
-    /// in turn, until it opens.
+    /// not open as its pieces first read: the block read again past the
+    /// members that served it ([`PoolReader::past_members`]) until it
+    /// opens.
     ///
     /// The pieces of a gang block have pointers of their own, and under
     /// a dataset with no checksum those name none either: the first
     /// copy of each to read is the piece, and the MAC, taken over the
     /// whole block, does not say which piece it objects to. What is
-    /// known is which members were asked (`before`: the count of reads
-    /// each had served when the first reading began). With one of them
-    /// left out a mirror gives its other side, a raidz or a dRAID
-    /// rebuilds that member's columns from parity, and a piece's other
-    /// DVA is taken — for every piece at once, which is what a member
-    /// holding other bytes than the pool's does to a block, whichever
-    /// of its pieces it holds. Pieces gone wrong on two members are
-    /// past it, as two columns are past a raidz1.
-    fn gang_past_one_member(
+    /// known is which members were asked. A member is left out for
+    /// every piece at once, which is what a member holding other bytes
+    /// than the pool's does to a block, whichever of its pieces it
+    /// holds — and two or three are, where pieces went wrong on as
+    /// many. Pieces wrong on one side of a mirror each, no side of it
+    /// whole, are past it: no member left out makes that block.
+    fn gang_past_members(
         &self,
         dva: &Dva,
         bp: &BlkPtr,
         depth: usize,
         before: &[u64],
     ) -> Option<Vec<u8>> {
-        if self.unasked.get().is_some() {
-            return None;
-        }
         let keys = self.keys.borrow();
         let keys = keys.as_ref()?;
-        for device in self.asked_since(before) {
-            self.unasked.set(Some(device));
-            let read = self.read_gang(dva, bp, depth);
-            self.unasked.set(None);
-            let Ok(raw) = read else {
-                trace!("gang", "  without device {device}: not read");
-                continue;
+        let (_, raw) = self.past_members(before, || {
+            let without = devices(&self.unasked.borrow());
+            let Ok(raw) = self.read_gang(dva, bp, depth) else {
+                trace!("gang", "  without {without}: not read");
+                return None;
             };
             if decrypt_block(keys, bp, &raw).is_ok() {
-                trace!(
-                    "gang",
-                    "  without device {device} the block opens under its MAC"
-                );
+                trace!("gang", "  without {without} the block opens under its MAC");
                 return Some(raw);
             }
-            trace!("gang", "  without device {device}: the MAC does not verify");
-        }
-        None
+            trace!("gang", "  without {without}: the MAC does not verify");
+            None
+        })?;
+        Some(raw)
     }
 
     /// Read the psize bytes of `bp` from any copy that verifies, resolving
@@ -2260,7 +2320,7 @@ impl<'a> PoolReader<'a> {
                         let mut v = self.verify(bp, &raw);
                         if v == Verify::Mismatch && self.told_by_its_mac(bp) {
                             if let Some(other) =
-                                self.gang_past_one_member(dva, bp, depth, &asked_before)
+                                self.gang_past_members(dva, bp, depth, &asked_before)
                             {
                                 raw = other;
                                 v = Verify::Ok;
@@ -2423,6 +2483,16 @@ impl<'a> PoolReader<'a> {
             }
         }
     }
+}
+
+/// `device 3`, or `devices 1, 3`: the members of a set, for a trace.
+fn devices(set: &[usize]) -> String {
+    let list: Vec<String> = set.iter().map(usize::to_string).collect();
+    format!(
+        "device{} {}",
+        if set.len() == 1 { "" } else { "s" },
+        list.join(", ")
+    )
 }
 
 /// The `k`-element index subsets of `0..n`, in lexicographic order, one
@@ -3072,6 +3142,163 @@ mod tests {
         reader.set_keys(Some(keys.clone()));
         let e = reader.read_block(&bp, false).unwrap_err();
         assert!(matches!(e, ReadError::Crypt(CryptError::WrongKey)), "{e}");
+    }
+
+    /// On a raidz2 two members may hold other bytes than the pool's, and
+    /// a gang block told by its MAC is read past the two of them: its
+    /// header, whose column and the parity that would rebuild it may
+    /// both be theirs, and its pieces, which name no checksum. Every
+    /// member, and every two; three are past it where one part of the
+    /// block lies on all three.
+    #[test]
+    fn an_encrypted_gang_block_on_a_raidz2_is_read_past_the_two_members_that_spoil_it() {
+        const HEADER: u64 = 0x4_0000;
+        const WIDTH: usize = 5;
+        let at = |piece: usize| 0x2_0000u64 + piece as u64 * 0x1000;
+        let a = striped_by_hand("raidz", WIDTH, 2, None);
+        let (keys, plain, ct, bp) = encrypted_unchecked(2, HEADER, 2 * 1024, 1536, true);
+        let pieces: Vec<[u8; blkptr::SIZE]> = (0..2)
+            .map(|i| unchecked_piece(2, at(i), 1024, 2048))
+            .collect();
+        let header = crypt_gang_header(&pieces, HEADER);
+        // Lay `bytes` out at `offset` as the raidz2 has it; a member in
+        // `wrong` holds other bytes in every column of it that is its.
+        let place = |images: &mut [Vec<u8>], offset: u64, bytes: &[u8], wrong: &[u64]| {
+            let m = raidz::map(offset, bytes.len() as u64, 9, WIDTH as u64, 2);
+            let mut from = 0usize;
+            let cols: Vec<Vec<u8>> = m
+                .data()
+                .iter()
+                .map(|c| {
+                    let col = bytes[from..from + c.size as usize].to_vec();
+                    from += c.size as usize;
+                    col
+                })
+                .collect();
+            let parity = raidz::generate_parity(&cols, 2);
+            let all = m
+                .parity()
+                .iter()
+                .zip(&parity)
+                .chain(m.data().iter().zip(&cols));
+            for (c, bytes) in all {
+                let mut bytes = bytes.clone();
+                if wrong.contains(&c.devidx) {
+                    bytes.iter_mut().for_each(|b| *b ^= 0xff);
+                }
+                crate::fixture::write_at_dva(&mut images[c.devidx as usize], c.offset, &bytes);
+            }
+        };
+        let read = |wrong: &[u64]| {
+            let mut images = vec![vec![0u8; 5 << 20]; WIDTH];
+            place(&mut images, HEADER, &header, wrong);
+            for i in 0..2 {
+                place(&mut images, at(i), &ct[i * 1024..(i + 1) * 1024], wrong);
+            }
+            let sources: Vec<MemSource> = images.into_iter().map(MemSource::new).collect();
+            let devs: Vec<Option<&dyn BlockSource>> = sources
+                .iter()
+                .map(|s| Some(s as &dyn BlockSource))
+                .collect();
+            let reader = PoolReader::new(&a, devs);
+            reader.set_keys(Some(keys.clone()));
+            reader.read_block(&bp, false)
+        };
+        assert_eq!(read(&[]).unwrap().data, plain);
+        // The members each part of the block has a column on.
+        let members_of = |offset: u64, len: u64| -> Vec<u64> {
+            let m = raidz::map(offset, len, 9, WIDTH as u64, 2);
+            m.parity()
+                .iter()
+                .chain(m.data())
+                .map(|c| c.devidx)
+                .collect()
+        };
+        let parts = [
+            members_of(HEADER, 512),
+            members_of(at(0), 1024),
+            members_of(at(1), 1024),
+        ];
+        let width = WIDTH as u64;
+        let mut past = 0;
+        for one in 0..width {
+            let block = read(&[one]).unwrap_or_else(|e| panic!("member {one} wrong: {e}"));
+            assert_eq!(block.data, plain, "member {one} wrong");
+            assert_eq!(block.verify, Verify::Ok, "member {one} wrong");
+            for two in one + 1..width {
+                let block = read(&[one, two])
+                    .unwrap_or_else(|e| panic!("members {one} and {two} wrong: {e}"));
+                assert_eq!(block.data, plain, "members {one} and {two} wrong");
+                assert_eq!(block.verify, Verify::Ok, "members {one} and {two} wrong");
+                for three in two + 1..width {
+                    // Three members are past a raidz2 where one part
+                    // of the block has a column on each of them, and
+                    // not where no part has.
+                    let wrong = [one, two, three];
+                    let lost = parts.iter().any(|p| wrong.iter().all(|m| p.contains(m)));
+                    match read(&wrong) {
+                        Ok(block) => {
+                            assert!(!lost, "members {wrong:?} wrong: read");
+                            assert_eq!(block.data, plain, "members {wrong:?} wrong");
+                        }
+                        Err(e) => {
+                            assert!(lost, "members {wrong:?} wrong: {e}");
+                            assert!(
+                                matches!(
+                                    e,
+                                    ReadError::Crypt(CryptError::WrongKey) | ReadError::Gang(_)
+                                ),
+                                "members {wrong:?} wrong: {e}"
+                            );
+                            past += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(past > 0, "no three members were past the raidz2");
+    }
+
+    /// The members a block is read past come smallest set first, the
+    /// set the last search ended on before any, and no search goes on
+    /// past its bound.
+    #[test]
+    fn readings_past_members_come_smallest_set_first() {
+        let pool = Pool::mirror("tank", 0x77, 12).txgs(&[(100, 1)]);
+        let (sources, assembly) = reader_over(vec![
+            Some(pool.member_image(0, SIZE)),
+            Some(pool.member_image(1, SIZE)),
+        ]);
+        let reader = PoolReader::new(&assembly, as_dyn(&sources));
+        let before = reader.reads.borrow().clone();
+        // Nothing has been asked since: nothing to leave out.
+        assert!(reader.past_members(&before, || Some(())).is_none());
+        reader.read_leaf(Some(0), 0, 512).unwrap();
+        reader.read_leaf(Some(1), 0, 512).unwrap();
+        let seen = RefCell::new(Vec::new());
+        let never = reader.past_members(&before, || {
+            seen.borrow_mut().push(reader.unasked.borrow().clone());
+            None::<()>
+        });
+        assert!(never.is_none());
+        assert_eq!(*seen.borrow(), [vec![0], vec![1], vec![0, 1]]);
+        assert!(reader.unasked.borrow().is_empty());
+        // The set it ends on is the one the next search begins with.
+        let found = reader.past_members(&before, || {
+            (*reader.unasked.borrow() == [1]).then_some("without 1")
+        });
+        assert_eq!(found, Some((vec![1], "without 1")));
+        seen.borrow_mut().clear();
+        reader.past_members(&before, || {
+            seen.borrow_mut().push(reader.unasked.borrow().clone());
+            None::<()>
+        });
+        assert_eq!(*seen.borrow(), [vec![1], vec![0], vec![0, 1]]);
+        // A reading past members is not itself read past more.
+        let nested = reader.past_members(&before, || {
+            reader.past_members(&before, || Some(())).map(|_| ())
+        });
+        assert!(nested.is_none());
     }
 
     #[test]
@@ -4350,9 +4577,16 @@ mod tests {
             let block = PoolReader::new(&a, devs).read_block(&bp, false).unwrap();
             assert_eq!(block.data, payload());
             // The data column and the parity that would rebuild it both
-            // bad: one member at a time does not find it, and the error
-            // is the header's, clean as before.
+            // bad: one member at a time does not find it, the two of
+            // them left unasked do — the second parity is the header's.
             corrupt(&mut sd, &m.parity()[0]);
+            let (a, devs) = degraded(&sd, &present);
+            let block = PoolReader::new(&a, devs).read_block(&bp, false).unwrap();
+            assert_eq!(block.data, payload());
+            assert_eq!(block.verify, Verify::Ok);
+            // All three of its columns bad is past a raidz2, and the
+            // error is the header's, clean as before.
+            corrupt(&mut sd, &m.parity()[1]);
             let (a, devs) = degraded(&sd, &present);
             let err = PoolReader::new(&a, devs)
                 .read_block(&bp, false)
