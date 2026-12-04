@@ -1,6 +1,6 @@
 # zvolrescue — Technical Specification (ТЗ)
 
-**Status:** living document, revised 2026-12-01 (tool at v0.9.19) · **Owner:** Vladyslav V. Prodan
+**Status:** living document, revised 2026-12-04 (tool at v0.9.20) · **Owner:** Vladyslav V. Prodan
 
 **Ukrainian version:** [SPEC.uk.md](SPEC.uk.md) · **Companion tools:** [COMPANIONS.md](COMPANIONS.md)
 
@@ -204,7 +204,7 @@ Priority: **M** = must (v1), **S** = should (v1 if time permits), **C** = could 
 | F-23 | M | Read from stripe and mirror vdevs, trying all DVA copies on checksum failure. |
 | F-24 | M | Read from RAIDZ1/2/3 with parity reconstruction of a missing or corrupted column. |
 | F-25 | S | Read from dRAID with reconstruction. *Status: done — permutation maps regenerated from OpenZFS's seeds and verified against its checksums; rows, group wrap, two-row blocks, empty columns and distributed spares implemented; validated on `ztest` draid1 (4d:6c:1s) and draid2 (5d:9c:2s) pools, including reads with every combination of up to `nparity` members missing.* |
-| F-26 | S | Embedded block pointers (`embedded_data`), gang blocks, `large_blocks`, `large_dnode`. A gang header is 512 bytes on every pool before `com.klarasystems:dynamic_gang_header` (OpenZFS 2.4); with the feature active it is the smallest allocation of its top-level vdev — one sector, a data row on dRAID — least across the pointer's copies, holding as many children as fit before its checksum tail, and a pool keeps the 512-byte headers it wrote before the feature went active, so a header that does not verify at the vdev's size is tried at the old one, as OpenZFS tries it (REALWORLD-TESTS C13, G1). |
+| F-26 | S | Embedded block pointers (`embedded_data`), gang blocks, `large_blocks`, `large_dnode`. A gang header is 512 bytes on every pool before `com.klarasystems:dynamic_gang_header` (OpenZFS 2.4); with the feature active it is the smallest allocation of its top-level vdev — one sector, a data row on dRAID — least across the pointer's copies, holding as many children as fit before its checksum tail, and a pool keeps the 512-byte headers it wrote before the feature went active, so a header that does not verify at the vdev's size is tried at the old one, as OpenZFS tries it (REALWORLD-TESTS C13, G1). A gang header is read as its columns come and verified by its own checksum; one that does not verify, and a gang block told by its MAC alone whose pieces name no checksum (F-21), are read again with the members that served them left unasked — one, then two, then three at once, as many as a raidz3 can lose — a mirror giving its other side and a raidz or a dRAID rebuilding those columns from parity, until the header's checksum or the block's MAC agrees (REALWORLD-TESTS, `sat-gang`). |
 | F-27 | S | Encrypted datasets: decrypt with a user-supplied raw/hex/passphrase key (`aes-128/192/256-ccm/gcm`); without a key, extract ciphertext and metadata only. *Status: done for data and dnode blocks — metadata (cross-checked against `zdb`), wrapping-key derivation (raw/hex/PBKDF2 passphrase/prompt), master-key unwrap (AES-GCM/CCM, key versions 0 and 1), per-block HKDF-SHA512 key, AES-GCM/CCM decryption of data blocks and of the bonus buffers of dnode blocks with the dnode/blkptr associated data; every encrypted block of `ztest` pools decrypts and every object is accounted for. Not decrypted: ZIL blocks (not needed for extraction). Objset MACs are not re-verified (the block checksum already is).* |
 | F-28 | S | Dedup: resolve DDT-referenced blocks transparently (they are just blkptrs) — no special handling required beyond checksum handling. Checked on a fixture volume whose data pointers carry the dedup bit and sha256 checksums, with `dedup=sha256,verify` set on it (`mkfixture … dedup`): `list --properties` names the property, and the image is the plain volume's, byte for byte. |
 | F-29 | S ◇ | Extract a filesystem dataset as a raw dump of all objects (per-object files + metadata JSON) as a stepping stone before file-level recovery. |
@@ -736,6 +736,13 @@ the pool a layout gives (F-65), ends 4 where the newest transaction
 group did not read and an older one was used (F-10, F-20), tells an
 encrypted block with no checksum from its copies by its MAC (F-21),
 and reports the pool's features in `list` (F-12).
+`v0.9.20` reads a gang block and its header past as many members as
+their vdev can lose (F-26), which `v0.9.19` did not where two members
+of a raidz2 held other bytes than the pool's, and is judged against
+twenty-one published pools: one of gang blocks on a single raidz2
+found that, and with it came a raidz3 beside a dRAID of double parity
+whose distributed spare is at work, and pools OpenZFS 2.1 and 2.2
+themselves made.
 `1.0.0` is the full release, and waits for what no CI can supply: three real-world incidents with
 documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents)
 says what counts as one, what its record holds and how one is taken

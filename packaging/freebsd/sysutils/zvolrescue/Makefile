@@ -1,6 +1,6 @@
 PORTNAME=	zvolrescue
 DISTVERSIONPREFIX=	v
-DISTVERSION=	0.9.19
+DISTVERSION=	0.9.20
 CATEGORIES=	sysutils
 
 MAINTAINER=	akapulko@gmail.com

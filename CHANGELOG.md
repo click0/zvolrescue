@@ -13,7 +13,21 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
-## Unreleased
+## v0.9.20 — 2026-12-04
+
+**A gang block is read past as many members as its vdev can lose.**
+v0.9.19 refused blocks it could have read. A gang header was read as
+its columns came, and where a member of a raidz held other bytes than
+the pool's the header was lost, and the block with it, unless its
+second copy was better off — which on a pool of one raidz is a matter
+of where it fell; and where two members of a raidz2 held such bytes, a header whose column and the parity that would
+rebuild it were both theirs, and a gang block of an encrypted dataset
+with no checksum, were refused within the vdev's parity. Both were
+found by pools made to ask: five satellites are new in this release —
+encrypted datasets with their checksums off, gang blocks on one
+raidz2, a raidz3 beside a dRAID of double parity whose distributed
+spare is at work, and pools OpenZFS 2.1 and 2.2 themselves made — and
+the published images are twenty-one.
 
 ### Added
 
