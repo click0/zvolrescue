@@ -308,21 +308,34 @@ for l in sys.stdin:
 # The rehearsed incident's volume as the members hold it (H1, H2). A
 # block of it is on a mirror at its DVA's offset past the 4 MiB of
 # labels, on both members.
-#   h_tree before LISTING: every block `zdb -dddddd` lists, each copy
-#     with the hash of what lies there now, into $H_TREE.
-#   h_tree IMG COUNTED exact|subset: IMG against the volume as the kernel
-#     read it and against the members as they are now. Every block that
-#     differs is zeroed, and there are COUNTED of them; every one of them
-#     is a block the members no longer hold — overwritten where it lay,
-#     or behind an indirect block overwritten in every copy — so nothing
-#     the pool still had was given up; and with `exact`, every block the
-#     members no longer hold is among them. (`subset` is for an image
-#     read while the pool was written to: more is gone by now.)
+#   h_tree before LISTING [HEAD]: every block `zdb -dddddd` lists, each
+#     copy with the hash of what lies there now, into $H_TREE; and the
+#     blocks above the volume's own, which a reader comes to it by — the
+#     dataset's objset block (the listing's `rootbp`) and, from HEAD,
+#     zdb's listing of object 0, the tree its dnode lies in.
+#   h_tree IMG COUNTED exact|subset [TXG]: IMG against the volume as the
+#     kernel read it and against the members as they are now. Every
+#     block that differs is zeroed, and there are COUNTED of them; every
+#     one of them is a block the members no longer hold — overwritten
+#     where it lay, or behind an indirect block overwritten in every
+#     copy — so nothing the pool still had was given up; and with
+#     `exact`, every block the members no longer hold is among them.
+#     (`subset` is for an image read while the pool was written to: more
+#     is gone by now.) An image read at TXG, an older state than the
+#     kernel read, has besides the blocks born after it as the holes
+#     they then were, uncounted — and that is right only where the
+#     volume as it was later is reachable no more: see `head`.
+#   h_tree head: whether a block above the volume's own is overwritten
+#     in every copy, so that no transaction group that names the volume
+#     reaches its blocks. Exit 0 and what is gone when one is; 3 when
+#     the members hold them all (a volume refused then was refused
+#     wrongly); 4 when zdb's listing gave none to look for.
 h_tree() {
     python3 - "$H_TREE" "$WORK/img/inc0.img" "$WORK/img/inc1.img" "$WORK/h-disk0.raw" "$@" <<'PY'
-import hashlib, json, re, sys
+import hashlib, json, os, re, sys
 store, m0, m1, ref, mode, *rest = sys.argv[1:]
 LABELS = 4 << 20
+LINE = re.compile(r"\s*([0-9a-f]+)\s+L(\d+)\s+((?:\d+:[0-9a-f]+:[0-9a-f]+\s+)+)([0-9a-f]+)L/([0-9a-f]+)P")
 def held(at, size):
     out = []
     for m in (m0, m1):
@@ -330,37 +343,94 @@ def held(at, size):
             f.seek(LABELS + at)
             out.append(hashlib.sha256(f.read(size)).hexdigest())
     return out
+def copies(dvas, psize):
+    return [{"at": int(o, 16), "size": psize, "was": held(int(o, 16), psize)[0]}
+            for _, o, _ in re.findall(r"(\d+):([0-9a-f]+):([0-9a-f]+)", dvas)]
+def there(block):
+    return any(c["was"] in held(c["at"], c["size"]) for c in block["copies"])
 if mode == "before":
-    blocks = []
+    blocks, head = [], []
     for l in open(rest[0], errors="replace"):
-        m = re.match(r"\s*([0-9a-f]+)\s+L(\d+)\s+((?:\d+:[0-9a-f]+:[0-9a-f]+\s+)+)([0-9a-f]+)L/([0-9a-f]+)P", l)
+        m = re.search(r"rootbp ((?:DVA\[\d+\]=<[0-9a-f:]+>\s*)+).*\bsize=[0-9a-f]+L/([0-9a-f]+)P", l)
+        if m and not head:
+            head.append({"what": "objset block of the volume", "copies": copies(m.group(1), int(m.group(2), 16))})
+        m = LINE.match(l)
         if not m:
             continue
-        psize = int(m.group(5), 16)
-        copies = [{"at": int(o, 16), "size": psize, "was": held(int(o, 16), psize)[0]}
-                  for _, o, _ in re.findall(r"(\d+):([0-9a-f]+):([0-9a-f]+)", m.group(3))]
-        blocks.append({"offset": int(m.group(1), 16), "level": int(m.group(2)), "lsize": int(m.group(4), 16), "copies": copies})
+        born = re.search(r"\bB=(\d+)/", l)
+        blocks.append({"offset": int(m.group(1), 16), "level": int(m.group(2)), "lsize": int(m.group(4), 16),
+                       "birth": int(born.group(1)) if born else 0, "copies": copies(m.group(3), int(m.group(5), 16))})
     assert any(b["level"] == 0 for b in blocks), "zdb listed no data block of the volume"
-    json.dump(blocks, open(store, "w"))
-    print(f"{len(blocks)} blocks listed, {max(b['level'] for b in blocks) + 1} level(s)")
+    # Object 0 of the dataset: its dnodes, the volume's among them, in
+    # the first block of every level. Only what zdb lists under object
+    # 0 — the row after each table heading says whose blocks follow.
+    if len(rest) > 1 and os.path.exists(rest[1]):
+        whose, heading = None, False
+        for l in open(rest[1], errors="replace"):
+            if re.match(r"\s*Object\s+lvl\s", l):
+                heading = True
+                continue
+            if heading:
+                row = re.match(r"\s*(\d+)\s+\d+\s", l)
+                whose, heading = (int(row.group(1)) if row else None), False
+                continue
+            m = LINE.match(l)
+            if m and whose == 0 and int(m.group(1), 16) == 0:
+                head.append({"what": f"level-{int(m.group(2))} block of the tree the volume's dnode lies in", "copies": copies(m.group(3), int(m.group(5), 16))})
+    json.dump({"blocks": blocks, "head": head}, open(store, "w"))
+    print(f"{len(blocks)} blocks listed, {max(b['level'] for b in blocks) + 1} level(s); {len(head)} block(s) above them")
+    sys.exit(0)
+tree = json.load(open(store)) if store else {"blocks": [], "head": []}
+def head_gone():
+    """The first block above the volume's own that no member holds a
+    copy of, as a phrase; None when the members hold them all."""
+    for h in tree["head"]:
+        if not there(h):
+            return f"the {h['what']} is overwritten in every copy ({len(h['copies'])} of {len(h['copies'])})"
+    return None
+if mode == "head":
+    if not tree["head"]:
+        print("zdb's listing gave no block above the volume's own: a volume that does not read is not held to the members")
+        sys.exit(4)
+    gone = head_gone()
+    if gone is None:
+        print(f"the members still hold every block the volume is come to by ({len(tree['head'])} of them)")
+        sys.exit(3)
+    left = sum(1 for k in tree["blocks"] if there(k))
+    print(f"{gone}, and no transaction group that names it reaches its blocks; {left} of the {len(tree['blocks'])} blocks of zdb's listing are still on the members, for carving")
     sys.exit(0)
 img, said, how = mode, int(rest[0]), rest[1]
+at_txg = int(rest[2]) if len(rest) > 2 and rest[2] else None
 a = open(img, "rb").read(); b = open(ref, "rb").read()
 assert len(a) == len(b), f"the image is {len(a)} bytes, the volume {len(b)}"
 bs = 16384
-zeroed = set()
+blocks = tree["blocks"]
+born = {k["offset"]: k["birth"] for k in blocks if k["level"] == 0}
+zeroed, unborn = set(), set()
 for off in range(0, len(b), bs):
     x, y = a[off:off + bs], b[off:off + bs]
     if x == y:
         continue
     assert not any(x), f"the block at {off} is neither the kernel's nor zeroed"
-    zeroed.add(off)
+    # A block born after the transaction group the image was read at
+    # was a hole then: zero, and nothing the tool lost or counts.
+    if at_txg is not None and born.get(off, 0) > at_txg:
+        unborn.add(off)
+    else:
+        zeroed.add(off)
 assert len(zeroed) == said, f"{len(zeroed)} block(s) differ, {said} counted"
+older = ""
+if unborn:
+    gone = head_gone()
+    assert gone is not None, (f"{len(unborn)} block(s) are holes in the image, read at txg {at_txg}, and were written after it — "
+                              "and the members still hold every block the volume is come to by: a newer state that reads was passed over"
+                              if tree["head"] else
+                              f"{len(unborn)} block(s) differ, {said} counted (read at txg {at_txg}, before they were written; zdb's listing gave no block above the volume's own to hold that to)")
+    older = f"the volume as it was at txg {at_txg}, {len(unborn)} of its {len(b) // bs} blocks not yet written then and holes in the image — what it became is reachable no more: {gone}; "
 if not store:
     print(f"{len(zeroed)} of {len(b) // bs} blocks zeroed and counted, the rest the kernel's bytes (zdb's listing of the volume was not read: not held to the members)")
     sys.exit(0)
-blocks = json.load(open(store))
-there = {(k["level"], k["offset"]): any(c["was"] in held(c["at"], c["size"]) for c in k["copies"]) for k in blocks}
+held_now = {(k["level"], k["offset"]): there(k) for k in blocks}
 bs = next(k["lsize"] for k in blocks if k["level"] == 0)
 fan = next((k["lsize"] for k in blocks if k["level"] > 0), 131072) // 128
 top = max(k["level"] for k in blocks)
@@ -368,21 +438,22 @@ gone = {}
 for off in sorted(k["offset"] for k in blocks if k["level"] == 0):
     for level in range(top, -1, -1):
         span = bs * fan ** level
-        if not there.get((level, off // span * span), False):
+        if not held_now.get((level, off // span * span), False):
             gone[off] = level
             break
 kept = sorted(zeroed - set(gone))
 assert not kept, f"{len(kept)} block(s) zeroed that the members still hold whole, pointers and all: the first at {kept[0]}"
-missed = sorted(set(gone) - zeroed)
+missed = sorted(set(gone) - zeroed - unborn)
 if how == "exact":
     assert not missed, f"{len(missed)} block(s) read that the members no longer hold by this check: the first at {missed[0]} — the check is wrong, or the image is"
 if not zeroed and not gone:
-    print(f"every block the kernel's, and all {len(there)} blocks of zdb's listing still on the members")
+    print(f"{older}every block the kernel's, and all {len(held_now)} blocks of zdb's listing still on the members" if not older else
+          f"{older}every other block the kernel's, and all {len(held_now)} blocks of zdb's listing still on the members")
 elif not zeroed:
-    print(f"every block the kernel's ({len(gone)} of them gone from the members since)")
+    print(f"{older}every {'other ' if older else ''}block the kernel's ({len(gone)} of zdb's listing gone from the members since)")
 else:
     own = sum(1 for o in zeroed if gone[o] == 0)
-    print(f"{len(zeroed)} of {len(b) // bs} blocks lost, zeroed and counted — {own} overwritten where they lay, {len(zeroed) - own} behind an indirect block overwritten in every copy — and no block the members still hold given up; the rest the kernel's bytes")
+    print(f"{older}{len(zeroed)} of {len(b) // bs} blocks lost, zeroed and counted — {own} overwritten where they lay, {len(zeroed) - own} behind an indirect block overwritten in every copy — and no block the members still hold given up; the rest the kernel's bytes")
 PY
 }
 # Hash of the first and last 4 MiB of a device (A1, G5).
@@ -689,7 +760,14 @@ dd if="$(zdev "${P}h/vm/disk0")" of="$WORK/h-disk0.raw" bs=1M status=none
 # now: what a partial image lost is held to what the members still have.
 H_TREE=$WORK/h-tree.json
 zdb -dddddd "${P}h/vm/disk0" 1 > "$WORK/out/h-blocks.txt" 2>/dev/null
-h_tree before "$WORK/out/h-blocks.txt" > "$WORK/out/h-tree.txt" 2>&1 || H_TREE=""
+# And the blocks it is come to by — the dataset's objset block, which
+# that listing names, and the tree its dnode lies in, object 0. Where
+# the kernel has written over one of those in every copy, no
+# transaction group reaches the volume, and a tool that says so is
+# right: FreeBSD 14.5 did it within four transaction groups of the
+# destroy (run 47412247728).
+zdb -dddddd "${P}h/vm/disk0" 0 > "$WORK/out/h-head.txt" 2>/dev/null || true
+h_tree before "$WORK/out/h-blocks.txt" "$WORK/out/h-head.txt" > "$WORK/out/h-tree.txt" 2>&1 || H_TREE=""
 H_BEFORE=""; H2_CODE=""
 if [ -r "$INCIDENT" ]; then
     if sh "$INCIDENT" before -o "$WORK/incident-before" "${P}h/vm/disk0" > "$WORK/out/h-before.log" 2>&1; then H_BEFORE=ok; else H_BEFORE=failed; fi
@@ -1025,14 +1103,25 @@ h_check() { # h_check ID DIR EXIT
         0:bit-exact*|0:partial*)
             # The image held to the kernel's bytes and to what the members
             # still have: exactly for H1, read with the pool at rest; for
-            # H2 only that nothing still there was given up.
+            # H2 only that nothing still there was given up. And to the
+            # transaction group it was read at, where that is an older
+            # state of the volume than the kernel read.
             counted=$(sed -n 's/^blocks: .* \([0-9][0-9]*\) zeroed (unreadable).*/\1/p' "$hdir/after.txt")
+            at=$(sed -n 's/^dump-says: .* at txg \([0-9][0-9]*\).*/\1/p' "$hdir/after.txt")
             if [ "$hid" = H1 ]; then exact=exact; else exact=subset; fi
-            if held=$(h_tree "$hdir/volume.img" "${counted:-0}" "$exact" 2>"$WORK/out/$lower-image.err"); then how="$how: $held"
+            if held=$(h_tree "$hdir/volume.img" "${counted:-0}" "$exact" "$at" 2>"$WORK/out/$lower-image.err"); then how="$how: $held"
             else result "$hid" FAIL "$how, and the image is not what it says: $(tail -n 1 "$WORK/out/$lower-image.err")"; return; fi ;;
+        0:refused*)
+            # No image: the tool found the volume named and reached it
+            # from no transaction group. Right where a block it is come
+            # to by is gone from the members in every copy, and a
+            # failure where they hold them all. (For H2 the members are
+            # looked at after the read, as for its image.)
+            if gone=$(h_tree head 2>"$WORK/out/$lower-image.err"); then how="refused, and rightly: $gone"
+            else result "$hid" FAIL "refused, and not held to the members as right: ${gone:-$(tail -n 1 "$WORK/out/$lower-image.err")}"; return; fi ;;
     esac
     case "$hcode:$verdict" in
-        0:bit-exact*|0:partial*)
+        0:bit-exact*|0:partial*|0:refused*)
             if [ -z "$leak" ] && [ "$yours" = 5 ] && [ "$found" = yes ] && ! grep -q '[?]' "$rec"; then
                 result "$hid" PASS "$how; $(sed -n 's/^inputs: //p' "$hdir/after.txt"); the record names nothing and is filled but for the operator's five lines"
             else result "$hid" FAIL "the record: names in it:${leak:- none}; lines left to the operator: $yours, wanted 5; the destroy found: $found"; fi ;;

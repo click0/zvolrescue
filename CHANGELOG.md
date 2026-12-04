@@ -194,6 +194,25 @@ images are twenty-two.
   of its manifests, having read every volume right. The children are
   now counted as the tree's slots, and a distributed spare is left out
   of the devices as `zpool status` leaves it out.
+* **The rehearsed incident holds a refusal to the disks.** The check
+  before this release failed once on FreeBSD 14.5 (run 47412247728), on
+  the code a run eight hours before had passed. `zvolrescue` found the
+  volume named and readable at no transaction group, every copy failing
+  its checksum — as when the kernel has written over both copies of its
+  objset block, here within four transaction groups of the destroy — and
+  refused it after the export (exit 3); with the pool still imported it
+  gave the volume as it was at txg 10, before a block of it was written:
+  all holes, exit 4. `kernel-matrix.sh` failed both and could not say
+  whether they were right: it held a partial image to the members, and
+  had no way to hold a refusal or an older state to them, and the run
+  kept no member to look at after. It now lists with `zdb` the blocks a
+  reader comes to the volume by — the dataset's objset block and the
+  tree its dnode lies in — with what each copy holds before the destroy.
+  A refusal passes where one of them is on no member as it was, in any
+  copy, and fails where the members hold them all; an image read at an
+  older transaction group may have the blocks born after it as holes,
+  uncounted, and only with such a block gone. `mfsbsd.sh` holds a
+  refusal to the disks the same way, with the base system's tools.
 
 ## v0.9.19 — 2026-12-01
 

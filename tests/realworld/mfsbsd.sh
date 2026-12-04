@@ -123,6 +123,50 @@ h_copies() {
         echo "$level $((0x$off)) $((0x$at)) $((0x$size)) $(dd if="$2" bs=512 skip=$(( (4194304 + 0x$at) / 512 )) count=$(( 0x$size / 512 )) 2>/dev/null | sha256 -q)"
     done
 }
+# h_head LISTING HEAD DISK: of the blocks a reader comes to the volume
+# by — the dataset's objset block, which LISTING's first line names as
+# its rootbp, and from HEAD, zdb's listing of object 0, the first block
+# of every level of the tree its dnode lies in — a line for each copy:
+# which block, where the copy lies, how long it is, and the SHA-256 of
+# what lies there now.
+h_head() {
+    {
+        sed -n 's/.*rootbp \(.*\)\[L0 DMU objset\].*/\1/p' "$1" | head -n 1 | tr ' ' '\n' | sed -n 's/^DVA\[[0-9]*\]=<[0-9]*:\([0-9a-f]*\):\([0-9a-f]*\)>$/objset \1 \2/p'
+        [ ! -r "$2" ] || awk '
+            /^ *Object +lvl / { heading = 1; next }
+            heading { whose = $1; heading = 0; next }
+            whose == "0" && $1 == "0" && $2 ~ /^L[0-9]+$/ {
+                size = ""
+                for (i = 3; i <= NF; i++) if ($i ~ /^[0-9a-f]+L\/[0-9a-f]+P$/) { size = $i; sub(/^.*\//, "", size); sub(/P$/, "", size) }
+                for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+:[0-9a-f]+:[0-9a-f]+$/) { split($i, d, ":"); print "dnodes-" $2, d[2], size }
+            }' "$2"
+    } | while read -r what at size; do
+        echo "$what $((0x$at)) $((0x$size)) $(dd if="$3" bs=512 skip=$(( (4194304 + 0x$at) / 512 )) count=$(( 0x$size / 512 )) 2>/dev/null | sha256 -q)"
+    done
+}
+# h_head_gone COPIES DISK...: the first of those blocks no copy of which
+# is on any of the disks as it was, named; nothing when they hold them
+# all. With one gone, no transaction group that names the volume
+# reaches its blocks, and a tool that refuses it is right.
+h_head_gone() {
+    hc=$1; shift
+    for hw in $(awk '!seen[$1]++ { print $1 }' "$hc"); do
+        alive=no
+        while read -r w at size was; do
+            [ "$w" = "$hw" ] || continue
+            for d in "$@"; do
+                [ "$(dd if="$d" bs=512 skip=$(( (4194304 + at) / 512 )) count=$(( size / 512 )) 2>/dev/null | sha256 -q)" != "$was" ] || alive=yes
+            done
+        done < "$hc"
+        if [ "$alive" = no ]; then
+            case $hw in
+                objset) echo "objset block of the volume" ;;
+                *) echo "level-${hw#dnodes-L} block of the tree the volume's dnode lies in" ;;
+            esac
+            return 0
+        fi
+    done
+}
 # h_lost COPIES LISTING DISK RAW IMG: of the 16 KiB blocks IMG has zeroed,
 # how many lie behind an indirect block no copy of which holds what it
 # held, how many were overwritten where they lay, how many are neither —
@@ -244,6 +288,9 @@ if [ -r "$INCIDENT" ]; then
         zpool sync "$POOL"
         zdb -dddddd "$VOL" 1 > "$WORK/out/h-blocks.txt" 2>/dev/null
         h_copies "$WORK/out/h-blocks.txt" "$D0" > "$WORK/h-copies.txt"
+        # And the blocks it is come to by, for a refusal to be held to.
+        zdb -dddddd "$VOL" 0 > "$WORK/out/h-head.txt" 2>/dev/null || true
+        h_head "$WORK/out/h-blocks.txt" "$WORK/out/h-head.txt" "$D0" > "$WORK/h-head-copies.txt"
         if ! sh "$INCIDENT" before -o "$WORK/incident-before" "$VOL" > "$WORK/out/h-before.log" 2>&1; then
             verdict="incident.sh before: $(tail -n 1 "$WORK/out/h-before.log")"; zpool export "$POOL"
         elif ! zfs destroy "$VOL" || ! zpool export "$POOL"; then verdict="the destroy or the export failed"
@@ -283,9 +330,23 @@ if [ -r "$INCIDENT" ]; then
                 else how="$how (zdb's listing of the volume was not read: not held to the disks)"
                 fi
             else hcode=wrong; verdict="a partial image that is not the volume with its $counted counted blocks zeroed: $1 block(s) differ, $2 byte(s) of them not zero"; fi ;;
+        0:refused*)
+            # No image: the volume is named, and reached from no
+            # transaction group. Right where a block it is come to by
+            # is gone from both disks in every copy — the export's own
+            # transaction groups can write over the objset block of a
+            # volume just destroyed — and a failure where the disks
+            # hold them all. (An image read at an older transaction
+            # group than the kernel's reading is not told from a wrong
+            # one here; kernel-matrix.sh, which has python, does that.)
+            if [ -s "$WORK/h-head-copies.txt" ]; then
+                gone=$(h_head_gone "$WORK/h-head-copies.txt" "$D0" "$D1")
+                if [ -n "$gone" ]; then how="refused, and rightly: the $gone is overwritten in every copy on both disks, and no transaction group that names it reaches its blocks"
+                else hcode=wrong; verdict="refused, and the disks still hold every block the volume is come to by"; fi
+            else hcode=wrong; verdict="refused, and zdb's listing gave no block above the volume's own to hold that to"; fi ;;
     esac
     case "$hcode:$verdict" in
-        0:bit-exact*|0:partial*)
+        0:bit-exact*|0:partial*|0:refused*)
             if [ -z "$leak" ] && [ "$yours" = 5 ] && ! grep -q '[?]' "$rec"; then
                 result H1 PASS "$how; $(sed -n 's/^inputs: //p' "$WORK/incident/after.txt"); the record names nothing and is filled but for the operator's five lines"
             else result H1 FAIL "the record: names in it:${leak:- none}; lines left to the operator: $yours, wanted 5"; fi ;;
