@@ -852,7 +852,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Every published image this repository pins, each with its oracle's
     # directory in zvolrescue-testdata: image-v1's is oracle/golden, a
-    # satellite's its pool's name.
+    # satellite's its pool's name — and where two builds of one pool are
+    # published (sat-parity), the first build's is its tag.
     strategy:
       fail-fast: false
       matrix:
@@ -874,6 +875,7 @@ jobs:
           - { tag: sat-cryptoff-v1, oracle: sat-cryptoff }
           - { tag: sat-gang-v1, oracle: sat-gang }
           - { tag: sat-parity-v2, oracle: sat-parity }
+          - { tag: sat-parity-v1, oracle: sat-parity-v1 }
           - { tag: sat-freebsd14-v1, oracle: sat-freebsd14 }
           - { tag: sat-debian12-v1, oracle: sat-debian12 }
           - { tag: sat-scale-v1, oracle: sat-scale, held: true }

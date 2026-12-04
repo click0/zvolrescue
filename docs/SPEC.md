@@ -739,10 +739,10 @@ and reports the pool's features in `list` (F-12).
 `v0.9.20` reads a gang block and its header past as many members as
 their vdev can lose (F-26), which `v0.9.19` did not where two members
 of a raidz2 held other bytes than the pool's, and is judged against
-twenty-one published pools: one of gang blocks on a single raidz2
+twenty-two published pools: one of gang blocks on a single raidz2
 found that, and with it came a raidz3 beside a dRAID of double parity
-whose distributed spare is at work, and pools OpenZFS 2.1 and 2.2
-themselves made.
+in two builds, the second with its distributed spare at work, and
+pools OpenZFS 2.1 and 2.2 themselves made.
 `1.0.0` is the full release, and waits for what no CI can supply: three real-world incidents with
 documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents)
 says what counts as one, what its record holds and how one is taken

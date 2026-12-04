@@ -27,7 +27,8 @@ within the vdev's parity. Both were found by pools made to ask: five
 satellites are new in this release — encrypted datasets with their
 checksums off, gang blocks on one raidz2, a raidz3 beside a dRAID of
 double parity whose distributed spare is at work, and pools OpenZFS 2.1
-and 2.2 themselves made — and the published images are twenty-one.
+and 2.2 themselves made — one of them in two builds, and the published
+images are twenty-two.
 
 ### Added
 
@@ -96,33 +97,40 @@ and 2.2 themselves made — and the published images are twenty-one.
   spare, whose slices lie on the dRAID's other children, and another
   child being replaced when the pool is exported. No image held a
   raidz3, a draid2, or a distributed spare anything had been rebuilt
-  onto. Its 16 manifests are stated from the two parities: on the
-  raidz3 three members overwritten, four, three absent, and two absent
-  beside one overwritten; on the dRAID the stale child absent and the
-  same overwritten, the old side of the unfinished replacing absent,
-  its new side, the old sides of both slots, a child the spare's slices
-  lie on absent with the stale one and overwritten, two children absent
-  and the same two overwritten, three absent — which a dRAID's map may
-  or may not let through — and five. The image judged is
-  `sat-parity-v2`. `sat-parity-v1` was
-  published on its verdicts, and its trace, read after, had no read
-  through the spare: a dRAID lays a group of four columns out over 64
-  MiB of its space on four of its children, the pool fills little more
-  than one group, and the child v1 took offline held none of it — its
-  file 596 KiB to another's 26 MB. v2 fails two children the pool's
-  data columns are on, and the builder looks at the members' files
-  before it fails one. In v2's trace of one volume read undamaged, 444
-  columns were found by way of the spare's slices on another child,
-  and 16 blocks that did not verify as first read did with another
-  side of a slot. Published (96 MB), pinned in
+  onto. Its 16 manifests are stated from the two parities: on the raidz3
+  three members overwritten, four, three absent, and two absent beside
+  one overwritten; on the dRAID the stale child absent and the same
+  overwritten, the old side of the unfinished replacing absent, its new
+  side, the old sides of both slots, a child the spare's slices lie on
+  absent with the stale one and overwritten, two children absent and the
+  same two overwritten, three absent — which a dRAID's map may or may
+  not let through — and five. The image judged is `sat-parity-v2`.
+  `sat-parity-v1` was published on its verdicts, and its trace, read
+  after, had no read through the spare: a dRAID lays a group of four
+  columns out over 64 MiB of its space on four of its children, the pool
+  fills little more than one group, and the child v1 took offline held
+  none of it — its file 596 KiB to another's 26 MB. v2 fails two
+  children the pool's data columns are on, and the builder looks at the
+  members' files before it fails one. In v2's trace of one volume read
+  undamaged, 444 columns were found by way of the spare's slices on
+  another child, and 16 blocks that did not verify as first read did
+  with another side of a slot. Published (96 MB), pinned in
   `tests/golden/sat-parity-v2.SHA256SUMS`, and judged by
-  `golden-published`; v1 was withdrawn the day after. Six of the 16
-  manifests were written then, an image not being changed once
-  published, and run with their traces read: of that volume's blocks,
-  412 did not verify on the stale disk overwritten and did on the
-  spare, 412 were rebuilt from parity where the slot's column was
-  nowhere, and 16 where both sides of the slot read and neither was
-  the block's.
+  `golden-published`. Six of the 16 manifests were written the day
+  after, an image not being changed once published, and run with their
+  traces read: of that volume's blocks, 412 did not verify on the stale
+  disk overwritten and did on the spare, 412 were rebuilt from parity
+  where the slot's column was nowhere, and 16 where both sides of the
+  slot read and neither was the block's. v1 stays published, and is
+  judged as what it holds: pinned in
+  `tests/golden/sat-parity-v1.SHA256SUMS`, with its own oracle and eight
+  manifests that name it beside the four of the raidz3, which run on
+  both builds. Its trace says what that is: its dRAID blocks lie in two
+  groups, on five of the seven children; the child taken offline and one
+  more hold no column, and nothing is read through its spare; the child
+  being replaced holds a parity column of every group, and with it and a
+  child of data columns absent 429 block reads are rebuilt from parity,
+  17 with the column the new disk has and 412 past it.
 * **Satellites an older OpenZFS itself made.** The pools of the older
   feature sets (`compat20`, `nofeatures`, `v28`) are OpenZFS 2.4 told
   to hold back; what 2.1 and 2.2 themselves write was on no image.
