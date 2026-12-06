@@ -14,7 +14,7 @@ license=('BSD-3-Clause')
 depends=('gcc-libs' 'glibc')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('cd3ee51e4fa64b1adca9dc46dd19b3e75b6c3d98c18d770c716e55a639bea914')
+sha256sums=('9fbdfb705fb57b58d809fce592b207013bda7ba49c8e3eff86c9e0bca6813284')
 
 prepare() {
     cd "$pkgname-$pkgver"
