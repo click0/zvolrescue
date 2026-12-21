@@ -836,7 +836,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 );
             }
         },
-        None => Box::new(std::io::stdout()),
+        None => Box::new(zvol_common::stream::Out),
     };
     let written = match g.format {
         Format::Json => writeln!(
@@ -846,14 +846,12 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         ),
         Format::Text => print_text(&out, &mut sink),
     };
-    if let Err(e) = written {
-        // The reader left — `| head`, or `less` quit part way down. The
-        // run did nothing wrong and there is nothing left to say to a
-        // pipe nobody is reading, so it ends the way a `println!` into a
-        // closed pipe now does: quietly, with 0.
-        if zvol_common::is_broken_pipe(&e) {
-            return 0;
-        }
+    // The reader of a pipe given with `-o` left — `| head`, or `less`
+    // quit part way down — which is nothing wrong with the run: it ends
+    // as it would have, on the record. It ended 0 there and then, with
+    // no record, whatever the history had come to.
+    let left = |e: &std::io::Error| zvol_common::is_broken_pipe(e);
+    if let Some(e) = written.err().filter(|e| !left(e)) {
         errln!("zvoltimeline: writing the report: {e}");
         return zvol_common::end_run(
             g,

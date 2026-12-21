@@ -366,10 +366,9 @@ pub fn run(g: &Global, dir: &Path) -> u8 {
         }
     }
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&index).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&index).expect("serialisable"))
+        }
         Format::Text => print(&index, &names, g.verbose > 0),
     }
     // On the record like every other run: `--evidence-log` was taken,

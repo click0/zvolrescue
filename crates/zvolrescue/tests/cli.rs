@@ -4994,3 +4994,106 @@ fn a_name_from_the_pool_is_printed_as_text() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `args` run with standard output and standard error as given, a fresh
+/// evidence log beside them: the exit code, and the statuses recorded.
+#[cfg(unix)]
+fn run_into(
+    args: &[&str],
+    log: &Path,
+    stdout: std::process::Stdio,
+    stderr: std::process::Stdio,
+) -> (i32, Vec<u64>) {
+    let _ = std::fs::remove_file(log);
+    let status = Command::new(env!("CARGO_BIN_EXE_zvolrescue"))
+        .args(args)
+        .arg("--evidence-log")
+        .arg(log)
+        .stdout(stdout)
+        .stderr(stderr)
+        .status()
+        .expect("run zvolrescue");
+    let recorded = std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| json(l)["status"].as_u64().expect("a status"))
+        .collect();
+    (status.code().expect("exit code"), recorded)
+}
+
+/// A run whose messages nobody reads — `dump … 2>&1 | head`, `less` quit
+/// part way down — does its work all the same, and ends with the status
+/// it earned, on the record. A progress line written into the closed
+/// pipe ended an extraction where it stood: 24 KiB of a 32 MiB image,
+/// exit 0, nothing in the evidence log; and a dataset that was not there
+/// was exit 0 as well.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_leaves_does_not_end_the_run() {
+    use std::process::Stdio;
+    let dir = scratch("reader-left");
+    let m = write_members(&dir, &plain_members());
+    let (out, log) = (dir.join("disk0.img"), dir.join("log.jsonl"));
+    let out = out.to_str().unwrap();
+    // The writing end of a pipe whose reading end is gone.
+    let gone = || Stdio::from(std::io::pipe().expect("a pipe").1);
+    let plain = ["dump", "tank/vm/disk0", &m[0], &m[1], "-o", out];
+    let (code, _, err) = run(&plain);
+    assert_eq!(code, 0, "{err}");
+    let whole = std::fs::read(out).unwrap();
+    for format in ["text", "json"] {
+        for (stdout, stderr) in [
+            (gone(), Stdio::null()),
+            (Stdio::null(), gone()),
+            (gone(), gone()),
+        ] {
+            std::fs::remove_file(out).unwrap();
+            let dump = [&["-f", format], &plain[..]].concat();
+            let (code, recorded) = run_into(&dump, &log, stdout, stderr);
+            assert_eq!((code, recorded), (0, vec![0]), "{format}");
+            assert!(std::fs::read(out).unwrap() == whole, "{format}: the image");
+        }
+        let absent = ["-f", format, "dump", "tank/none", &m[0], &m[1], "-o", out];
+        let (code, recorded) = run_into(&absent, &log, gone(), gone());
+        assert_eq!((code, recorded), (3, vec![3]), "{format}");
+    }
+}
+
+/// A full disk under a redirected stream — the one the image goes to,
+/// most likely — was a panic, exit 101, at the first progress line, with
+/// no state and no record. Messages that cannot be written are lost and
+/// nothing else is; a result that cannot be is said on standard error,
+/// and a run that earned 0 ends 1.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_under_the_messages_does_not_end_the_run() {
+    use std::process::Stdio;
+    let dir = scratch("messages-full");
+    let m = write_members(&dir, &plain_members());
+    let (out, log) = (dir.join("disk0.img"), dir.join("log.jsonl"));
+    let out = out.to_str().unwrap();
+    let full = || {
+        let f = std::fs::OpenOptions::new().write(true).open("/dev/full");
+        Stdio::from(f.expect("/dev/full"))
+    };
+    let dump = ["dump", "tank/vm/disk0", &m[0], &m[1], "-o", out];
+    let size = |p: &str| std::fs::metadata(p).unwrap().len();
+
+    let (code, recorded) = run_into(&dump, &log, Stdio::null(), full());
+    assert_eq!((code, recorded, size(out)), (0, vec![0], 32 << 20));
+
+    let said = dir.join("said.txt");
+    let to = std::fs::File::create(&said).unwrap();
+    let (code, recorded) = run_into(&dump, &log, full(), to.into());
+    assert_eq!((code, recorded, size(out)), (1, vec![1], 32 << 20));
+    let said = std::fs::read_to_string(said).unwrap();
+    assert_eq!(
+        said.matches("zvolrescue: standard output: ").count(),
+        1,
+        "{said}"
+    );
+    // What the run earned is not covered by it.
+    let absent = ["-f", "json", "dump", "tank/none", &m[0], &m[1], "-o", out];
+    let (code, recorded) = run_into(&absent, &log, full(), Stdio::null());
+    assert_eq!((code, recorded), (3, vec![3]));
+}

@@ -101,7 +101,6 @@ enum Command {
 
 fn main() -> ExitCode {
     zvol_common::set_tool("zvolfiles");
-    zvol_common::quiet_broken_pipe();
     let cli: Cli = zvol_common::parse_args();
     // The records an earlier run left in -o — its manifest, the index of
     // `objects` — are what says what that run wrote; a debug log given as
@@ -169,7 +168,7 @@ fn main() -> ExitCode {
             strict,
         } => objects::run(&cli.global, &pool, &dataset, &at, &output, strict),
     };
-    ExitCode::from(code)
+    ExitCode::from(zvol_common::stream::status(code))
 }
 
 /// Kept for the same reason the main binary keeps it: so a build that

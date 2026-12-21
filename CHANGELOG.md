@@ -13,6 +13,38 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
+## Unreleased
+
+**A run ends with the status it earned.** A bug hunt with no report
+behind it: the programs were run whole over the pools the fuzzer had
+kept, cut off from their readers and out of disk, stopped at every
+block, and the lines no test runs were read. What it found is below, the
+worst of it runs that left something behind and ended 0.
+
+### Fixed
+
+* **A reader that leaves does not end the run.** `zvolrescue dump … 2>&1
+  | head`, or `less` quit part way down, ended the extraction at its
+  next progress line: 24 KiB of a 32 MiB image, exit 0, no state to
+  resume from and nothing in the evidence log. A `dump` with blocks
+  lost, a dataset that was not there, a `zvolreport verify` whose files
+  had been changed were exit 0 the same way. The panic a failed print
+  raises was turned into a quiet exit 0, which was right for a listing
+  and was applied to every run at any point. All five programs print
+  through one place now (`zvol_common::stream`): a run whose messages
+  nobody takes does its work, writes its state and its record, and ends
+  with the status it earned.
+* **Nor does a full disk under its messages.** With standard output or
+  standard error redirected to a disk with no room — the one the image
+  goes to, most likely — a run was a panic, exit 101, with no state and
+  no record. Messages that cannot be written are lost and nothing else
+  is; a result that standard output cannot take is said on standard
+  error, and a run that would have ended 0 ends 1.
+* **JSON on a terminal shows what is not seen.** A control character
+  past the first 32 or an override of the reading direction in a name
+  went out as itself in `-f json`, as it no longer did in the text; it
+  is escaped now, and the document says what it said.
+
 ## v0.9.20 — 2026-12-04
 
 **A gang block is read past as many members as its vdev can lose.**

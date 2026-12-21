@@ -821,10 +821,9 @@ pub fn run(g: &Global, opts: &Options) -> u8 {
         checked,
     };
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&out).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&out).expect("serialisable"))
+        }
         Format::Text => {
             // Every path and reason as text: a name in the report is the
             // pool's, and one with an escape sequence in it erased the

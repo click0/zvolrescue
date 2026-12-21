@@ -1567,10 +1567,9 @@ pub fn run(
 
     let json = serde_json::to_value(&out).expect("serialisable");
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"))
+        }
         Format::Text => print_text(&out, g.verbose),
     }
     let mut written: Vec<evidence::FileRef> = Vec::new();

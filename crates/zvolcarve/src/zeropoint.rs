@@ -260,7 +260,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         }
     }
     match g.format {
-        Format::Json => print!("{json}"),
+        Format::Json => zvol_common::stream::json(&json),
         Format::Text => print(&doc),
     }
     let code = if doc.members.iter().all(|m| m.bases.is_empty()) {

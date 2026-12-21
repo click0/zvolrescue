@@ -1,7 +1,6 @@
 //! `dump`: extract a volume — or every volume under a dataset with `-r` —
 //! to raw sparse images.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use zvol_common::{errln, outln};
@@ -624,11 +623,11 @@ fn unlock(ds: &Dataset, enc: &Encryption, spec: Option<&str>) -> Result<DatasetK
         return Err(exit::USAGE);
     };
     let material = if spec == "prompt" {
-        eprint!(
+        zvol_common::stream::err(&format!(
             "{} ({}) key: ",
             zvol_common::text::shown(&ds.name),
             enc.keyformat_name()
-        );
+        ));
         KeyMaterial::prompt(enc.keyformat)
     } else {
         KeyMaterial::from_spec(spec)
@@ -731,11 +730,10 @@ fn dump_one(
     let interrupt = zvol_common::interrupt_flag();
     let progress = |done: u64, total: u64, so_far: &Report, digests: &Digests| {
         if !quiet && (last_report.elapsed().as_secs() >= 2 || done == total) {
-            eprint!(
+            zvol_common::stream::err(&format!(
                 "\r  {} {done}/{total} blocks",
                 zvol_common::text::shown(&ds.name)
-            );
-            let _ = std::io::stderr().flush();
+            ));
             last_report = Instant::now();
         }
         if last_state.elapsed().as_secs() >= 5 && done < total {
@@ -1147,9 +1145,8 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             };
             let json = serde_json::to_value(&out).expect("serialisable");
             if g.format == Format::Json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json).expect("serialisable")
+                zvol_common::stream::json(
+                    &serde_json::to_string_pretty(&json).expect("serialisable"),
                 );
             }
             return finish(g, &members, &json, code, Vec::new());
@@ -1542,10 +1539,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         }
     }
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"))
+        }
         Format::Text => print_text(&out),
     }
     // Every image this run wrote, with the hash `dump` already computed

@@ -1100,10 +1100,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     }
 
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"))
+        }
         Format::Text => crate::list::print(
             &index,
             &crate::roots::Names::load_or_say(&opts.output),

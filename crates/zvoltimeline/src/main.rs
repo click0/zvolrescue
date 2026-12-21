@@ -47,13 +47,12 @@ struct Cli {
 
 fn main() -> ExitCode {
     zvol_common::set_tool("zvoltimeline");
-    zvol_common::quiet_broken_pipe();
     let cli: Cli = zvol_common::parse_args();
     let more: Vec<_> = cli.output.iter().cloned().collect();
     if let Err(code) = cli.global.enable_tracing_over("zvoltimeline", &more) {
         return ExitCode::from(code);
     }
-    ExitCode::from(report::run(
+    ExitCode::from(zvol_common::stream::status(report::run(
         &cli.global,
         &cli.pool,
         &report::Options {
@@ -63,7 +62,7 @@ fn main() -> ExitCode {
             pending: cli.pending,
             output: cli.output,
         },
-    ))
+    )))
 }
 
 /// Kept for the same reason the main binary keeps it: so a build that

@@ -206,7 +206,6 @@ enum Command {
 
 fn main() -> ExitCode {
     zvol_common::set_tool("zvolcarve");
-    zvol_common::quiet_broken_pipe();
     let cli: Cli = zvol_common::parse_args();
     // A limit of 0 keeps nothing: a scan bounded by it read nothing and
     // ended 6, and `roots --max-roots 0` said no header was found (exit
@@ -358,7 +357,7 @@ fn main() -> ExitCode {
             )
         }
     };
-    ExitCode::from(code)
+    ExitCode::from(zvol_common::stream::status(code))
 }
 
 /// Kept for the same reason the main binary keeps it: so a build that

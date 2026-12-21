@@ -986,3 +986,36 @@ fn a_report_of_no_log_does_not_hold() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A `verify` that fails, fails whoever reads what it says: with the
+/// reader gone — `verify … | head -1` — the FAIL it could not print was
+/// taken for a quiet end, and it was exit 0.
+#[cfg(unix)]
+#[test]
+fn a_verify_nobody_reads_fails_all_the_same() {
+    use std::process::Stdio;
+    let dir = scratch("verify-unread");
+    let img = dir.join("disk.img");
+    std::fs::write(&img, vec![7u8; 4096]).unwrap();
+    let log = evidence_log(&dir, &img);
+    let report = dir.join("report.json").to_string_lossy().into_owned();
+    let (code, _, err) = run(&["-q", "build", &log.to_string_lossy(), "-o", &report]);
+    assert_eq!(code, 0, "{err}");
+    let unread = |format: &str| {
+        let gone = std::io::pipe().expect("a pipe").1;
+        Command::new(env!("CARGO_BIN_EXE_zvolreport"))
+            .args(["-q", "-f", format, "verify", &report])
+            .stdout(Stdio::from(gone))
+            .stderr(Stdio::null())
+            .status()
+            .expect("run zvolreport")
+            .code()
+    };
+    assert_eq!((unread("text"), unread("json")), (Some(0), Some(0)));
+    let mut text = std::fs::read(&log).unwrap();
+    text[20] ^= 1;
+    std::fs::write(&log, text).unwrap();
+    let (code, out, _) = run(&["-q", "verify", &report]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!((unread("text"), unread("json")), (Some(code), Some(code)));
+}

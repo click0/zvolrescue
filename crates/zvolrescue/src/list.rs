@@ -618,10 +618,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         };
         let json = serde_json::to_value(&out).expect("serialisable");
         if g.format == Format::Json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json).expect("serialisable")
-            );
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"));
         }
         return finish(g, &members, &json, exit::UNRECOVERABLE);
     };
@@ -698,10 +695,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     }
     let json = serde_json::to_value(&out).expect("serialisable");
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"))
+        }
         Format::Text => print_text(&out),
     }
     // A newer TXG did not read and an older one is listed: the list may

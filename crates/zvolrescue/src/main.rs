@@ -204,7 +204,6 @@ fn dump_sidecars(cmd: &Cmd, global: &Global) -> Vec<PathBuf> {
 
 fn main() -> ExitCode {
     zvol_common::set_tool("zvolrescue");
-    zvol_common::quiet_broken_pipe();
     let cli: Cli = zvol_common::parse_args();
     if let Err(code) = cli
         .global
@@ -319,5 +318,5 @@ fn main() -> ExitCode {
             )
         }
     };
-    ExitCode::from(code)
+    ExitCode::from(zvol_common::stream::status(code))
 }

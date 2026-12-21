@@ -430,10 +430,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         out["bad_unlisted"] = u;
     }
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&out).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&out).expect("serialisable"))
+        }
         Format::Text => {
             outln!("{}: {} bytes -> {}", c.id, size, opts.output.display());
             if let Some((guid, n)) = named {

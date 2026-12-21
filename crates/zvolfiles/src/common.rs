@@ -442,11 +442,11 @@ fn unlock(
         return Err(exit::USAGE);
     };
     let material = if spec == "prompt" {
-        eprint!(
+        zvol_common::stream::err(&format!(
             "{} ({}) key: ",
             zvol_common::text::shown(name),
             enc.keyformat_name()
-        );
+        ));
         KeyMaterial::prompt(enc.keyformat)
     } else {
         KeyMaterial::from_spec(spec)

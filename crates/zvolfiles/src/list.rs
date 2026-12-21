@@ -287,10 +287,9 @@ pub fn run(
 
     let json = serde_json::to_value(&out).expect("serialisable");
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"))
+        }
         Format::Text => {
             // Names, targets and attribute names as text: a name with a
             // newline in it printed an entry of its own, and an escape

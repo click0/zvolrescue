@@ -964,7 +964,7 @@ pub fn run(g: &Global, opts: &Options) -> u8 {
         signed = Some(to.clone());
     }
     match g.format {
-        Format::Json => print!("{json}"),
+        Format::Json => zvol_common::stream::json(&json),
         Format::Text => {
             outln!(
                 "{} record(s) from {} log(s): {} command(s), {} piece(s) of evidence, {} extraction(s)",

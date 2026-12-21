@@ -327,10 +327,9 @@ pub fn run(
         }
     };
     match g.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("serialisable")
-        ),
+        Format::Json => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"))
+        }
         Format::Text => {
             outln!(
                 "{} at txg {}: {} object(s), {} written -> {}",

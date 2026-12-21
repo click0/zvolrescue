@@ -16,16 +16,17 @@
 /// whatever its bytes say: one with a newline printed a line of its own
 /// choosing, and one with an escape sequence erased the line above it.
 /// Names were shown as text where each print site remembered to, and
-/// most did not. JSON, which escapes for itself, is the one thing
-/// printed with `println!`: the `print_sites` test holds every other
-/// print in these crates to the two macros.
+/// most did not. JSON, which escapes for itself, goes to
+/// [`stream::json`]. The standard macros are used nowhere in these
+/// crates, which the `print_sites` test holds them to: they panic when
+/// the write fails, and [`stream`] says what became of runs that did.
 #[macro_export]
 macro_rules! outln {
     () => {
-        println!()
+        $crate::stream::out("")
     };
     ($($arg:tt)*) => {
-        println!("{}", $crate::text::line(&format!($($arg)*)))
+        $crate::stream::out(&$crate::text::line(&format!($($arg)*)))
     };
 }
 
@@ -33,10 +34,10 @@ macro_rules! outln {
 #[macro_export]
 macro_rules! errln {
     () => {
-        eprintln!()
+        $crate::stream::err("\n")
     };
     ($($arg:tt)*) => {
-        eprintln!("{}", $crate::text::line(&format!($($arg)*)))
+        $crate::stream::err(&($crate::text::line(&format!($($arg)*)) + "\n"))
     };
 }
 
@@ -55,6 +56,7 @@ pub mod hints;
 pub mod members;
 pub mod resume;
 pub mod scratch;
+pub mod stream;
 pub mod text;
 pub mod timefmt;
 
@@ -198,57 +200,12 @@ pub struct Global {
     pub debug_log: Option<PathBuf>,
 }
 
-/// Leave a pipeline quietly when the far end has gone away.
-///
-/// `zvolcarve list DIR | head -4` closes the pipe as soon as it has its
-/// four lines, and the writes that follow fail with `EPIPE`. Rust turns
-/// that into a panic: a backtrace on stderr and exit 101, for an
-/// operator who did nothing wrong. `head` is not an error, and neither
-/// is quitting `less` half way down a candidate list — so a write that
-/// fails for that one reason ends the run with 0 and says nothing.
-///
-/// It is a panic hook rather than the usual `signal(SIGPIPE, SIG_DFL)`
-/// because this workspace forbids `unsafe` and links no system
-/// libraries. Nothing else is caught: every other panic reaches the
-/// hook that was there before, message and all.
-///
-/// Call it first thing in `main`, before anything can print.
-pub fn quiet_broken_pipe() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
-            .unwrap_or_default();
-        if is_broken_pipe_panic(message) {
-            std::process::exit(0);
-        }
-        previous(info);
-    }));
-}
-
 /// Whether an I/O error is the reader on the other end having gone away.
 ///
-/// The companion to [`quiet_broken_pipe`], for the writes that do not go
-/// through `println!`. A tool that builds its report into an explicit
-/// sink gets an `Err` rather than a panic, and turning that into "writing
-/// the report failed" is the same lie in a different shape: `head` closing
-/// the pipe is not a failed run.
+/// `head` closing the pipe, or `less` quit part way down, is not a
+/// failed run: "writing the report failed", exit 1, said it was.
 pub fn is_broken_pipe(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::BrokenPipe
-}
-
-/// Whether a panic message is std's "the reader has gone" and nothing
-/// else.
-///
-/// The message std raises is `failed printing to stdout: {e}`. The errno
-/// is what is matched and not the text beside it: 32 is `EPIPE` on Linux
-/// and on FreeBSD alike, while the words `strerror` puts there belong to
-/// whatever locale happens to be set.
-fn is_broken_pipe_panic(message: &str) -> bool {
-    message.starts_with("failed printing to std") && message.contains("os error 32")
 }
 
 #[cfg(test)]
@@ -462,51 +419,20 @@ mod write_guard_tests {
 
 #[cfg(test)]
 mod broken_pipe_tests {
-    use super::is_broken_pipe_panic;
-
-    /// The message the runtime actually produced when `zvolcarve list`
-    /// was piped into `head -4`, kept verbatim.
+    /// Only the reader having gone away is that: a full disk under a
+    /// redirected report is a report that is not there.
     #[test]
-    fn the_message_a_closed_pipe_really_gives() {
-        assert!(is_broken_pipe_panic(
-            "failed printing to stdout: Broken pipe (os error 32)"
-        ));
-        assert!(is_broken_pipe_panic(
-            "failed printing to stderr: Broken pipe (os error 32)"
-        ));
-    }
-
-    /// The other half of the same story: a write that returns an error
-    /// rather than panicking. `zvoltimeline` builds its report into an
-    /// explicit sink, so a closed pipe reached it as `Err` and was
-    /// reported as "writing the report failed" with exit 1 — which is
-    /// what the CI step caught after it was made to say what it saw.
-    #[test]
-    fn a_closed_pipe_is_recognised_as_an_error_too() {
+    fn a_closed_pipe_is_recognised_and_nothing_else_is() {
         use std::io::{Error, ErrorKind};
         assert!(super::is_broken_pipe(&Error::from(ErrorKind::BrokenPipe)));
         for other in [
             ErrorKind::NotFound,
             ErrorKind::PermissionDenied,
+            ErrorKind::StorageFull,
             ErrorKind::WriteZero,
             ErrorKind::UnexpectedEof,
         ] {
             assert!(!super::is_broken_pipe(&Error::from(other)), "{other:?}");
-        }
-    }
-
-    /// Everything else is somebody else's panic and must be left alone:
-    /// swallowing one would turn a real fault into a silent exit 0.
-    #[test]
-    fn nothing_else_is_swallowed() {
-        for other in [
-            "",
-            "a full disk is not a closed pipe",
-            "failed printing to stdout: No space left on device (os error 28)",
-            "called `Option::unwrap()` on a `None` value",
-            "assertion failed: os error 32",
-        ] {
-            assert!(!is_broken_pipe_panic(other), "{other:?}");
         }
     }
 }
@@ -676,6 +602,9 @@ impl Global {
         outputs: Vec<evidence::FileRef>,
         incidents: &[Incident],
     ) -> u8 {
+        // Everything the run had to print is printed by now, and its
+        // record says the status it ends with.
+        let status = stream::status(status);
         let Some(log) = &self.evidence_log else {
             return status;
         };

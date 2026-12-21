@@ -438,6 +438,12 @@ scan a device), `6` interrupted by a signal, the state written (`--resume` conti
 a read: a device, not an image, returned an I/O error and the run stopped
 there (F-33, N-10).
 
+A run ends with the status it earned whoever reads what it prints. A
+reader that leaves — `| head`, `less` quit part way down — and a disk full
+under a redirected stream end no run: it does its work, writes its state
+and its record, and only a result that standard output could not take,
+other than for want of a reader, turns a `0` into `1`.
+
 `4` is not reserved for `--strict`. An image with zero-filled holes is
 not the volume, and a caller that reads only the status must not be told
 otherwise; the run also says so in its warning, its JSON and its

@@ -102,7 +102,6 @@ enum Command {
 
 fn main() -> ExitCode {
     zvol_common::set_tool("zvolreport");
-    zvol_common::quiet_broken_pipe();
     let cli: Cli = zvol_common::parse_args();
     // `verify` reads and hashes every file the report names; a log
     // written over one destroyed it and was then reported as tampering.
@@ -173,7 +172,7 @@ fn main() -> ExitCode {
             force,
         } => keygen(&cli.global, &output, public, force),
     };
-    ExitCode::from(code)
+    ExitCode::from(zvol_common::stream::status(code))
 }
 
 /// Write a key pair, and say where it went.
@@ -220,12 +219,12 @@ fn keygen(g: &Global, private: &std::path::Path, public: Option<PathBuf>, force:
         }
         Ok(key) => {
             match g.format {
-                zvol_common::Format::Json => println!(
-                    "{}",
-                    serde_json::json!({
+                zvol_common::Format::Json => zvol_common::stream::json(
+                    &serde_json::json!({
                         "private": private, "public": public,
                         "public_key_pem": sign::public_pem(&key),
                     })
+                    .to_string(),
                 ),
                 zvol_common::Format::Text => {
                     outln!("wrote {} (mode 0600)", private.display());
