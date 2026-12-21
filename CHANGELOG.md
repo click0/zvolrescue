@@ -55,6 +55,12 @@ worst of it runs that left something behind and ended 0.
   — `candidates.json`, the scan's state, `roots.json`, `zeropoint.json`:
   a disk that filled up left half an index over the one an earlier scan
   had made.
+* **`serde_json` is 1.0.157**, for RUSTSEC-2026-0649, 0650 and 0659,
+  which stop the dependency check in CI. None reaches the programs: the
+  first two are of a feature (`raw_value`) no build of them turns on,
+  and the input 0650 gives is refused by v0.9.20 as any document that is
+  no report; the third is of a map keyed by booleans, of which there is
+  none.
 
 ### Fixed
 
