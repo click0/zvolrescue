@@ -33,6 +33,10 @@ struct ObjectOut {
     size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     sha256: Option<String>,
+    /// Why an object that was written has no `sha256`: a hole at its end
+    /// longer than is hashed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_hashed: Option<String>,
     /// Blocks that could not be read and were written as zeros.
     errors: u64,
     /// Which, and why (Z-06).
@@ -114,6 +118,15 @@ struct ObjectsOut {
     /// the last listed were not looked at.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<String>,
+}
+
+/// What a written object came to.
+struct Written {
+    /// Of the whole object, or why it was not taken.
+    sha256: Result<String, String>,
+    zeroed: Vec<Zeroed>,
+    /// Blocks read that nothing verified (`checksum=off`).
+    unverified: u64,
 }
 
 /// How writing one object can end short of it.
@@ -217,6 +230,7 @@ pub fn run(
                 maxblkid: d.maxblkid,
                 size: d.datablksz().saturating_mul(d.maxblkid.saturating_add(1)),
                 sha256: None,
+                not_hashed: None,
                 errors: 0,
                 zeroed: Vec::new(),
                 unverified: 0,
@@ -233,7 +247,11 @@ pub fn run(
                 continue;
             }
             match write_object(fs, &tree, obj, record.size, output, strict, &interrupt) {
-                Ok((hash, zeroed, unverified)) => {
+                Ok(Written {
+                    sha256,
+                    zeroed,
+                    unverified,
+                }) => {
                     if let Some(first) = zeroed.first() {
                         errln!(
                             "zvolfiles: object {obj}: {} run(s) of bytes written as zeros, the first {}–{} (block {}): {} (the index lists each)",
@@ -244,7 +262,10 @@ pub fn run(
                             first.reason
                         );
                     }
-                    record.sha256 = Some(hash);
+                    match sha256 {
+                        Ok(sha) => record.sha256 = Some(sha),
+                        Err(why) => record.not_hashed = Some(why),
+                    }
                     record.errors = zeroed.len() as u64;
                     record.zeroed = zeroed;
                     record.unverified = unverified;
@@ -411,17 +432,15 @@ pub fn run(
     } else {
         Vec::new()
     };
-    written.extend(
-        out.objects
-            .iter()
-            .filter(|o| o.error.is_none())
-            .filter_map(|o| {
-                Some(FileRef::known(
-                    &output.join("objects").join(format!("{:06}.bin", o.object)),
-                    o.sha256.as_ref()?,
-                ))
-            }),
-    );
+    written.extend(out.objects.iter().filter(|o| o.error.is_none()).map(|o| {
+        let at = output.join("objects").join(format!("{:06}.bin", o.object));
+        match &o.sha256 {
+            Some(sha) => FileRef::known(&at, sha),
+            // Written and not hashed: on the record all the same,
+            // at the size it has.
+            None => FileRef::stat(&at),
+        }
+    }));
     // A device refused a read: every incident on stderr, and the stop —
     // when one stopped the run — as the exit code (SPEC F-33, N-10).
     let code = zvol_common::report_medium(&ledger).unwrap_or(code);
@@ -444,7 +463,7 @@ fn write_object(
     output: &Path,
     strict: bool,
     stop: &std::sync::atomic::AtomicBool,
-) -> Result<(String, Vec<Zeroed>, u64), WriteError> {
+) -> Result<Written, WriteError> {
     let fail = OutError::Failed;
     let obj = fs.object(object).map_err(|e| fail(e.to_string()))?;
     let bs = obj.dnode().datablksz().max(512);
@@ -453,7 +472,12 @@ fn write_object(
     // need no read, and a run of them that long is said — a forged
     // block count of 2^40 hashed for weeks without a word.
     let (data_end, known) = crate::common::data_end(&obj, bs);
-    if size.saturating_sub(data_end) > crate::common::TAIL_NOTE {
+    let not_hashed = crate::common::not_hashed(size, data_end);
+    if let Some(why) = &not_hashed {
+        errln!(
+            "zvolfiles: object {object}: {why}; its last block with data ends at byte {data_end}"
+        );
+    } else if size.saturating_sub(data_end) > crate::common::TAIL_NOTE {
         errln!(
             "zvolfiles: object {object}: {size} bytes by its block count, and its last block with data ends at byte {data_end}: the rest is a hole, hashed as zeros (a sparse object, or a damaged block count; SIGINT stops the run)"
         );
@@ -462,14 +486,31 @@ fn write_object(
             "zvolfiles: object {object}: {size} bytes by its block count, and its block pointers could not say where its last block with data is: every block is looked for (SIGINT stops the run)"
         );
     }
-    let mut file = tree.create(&path)?;
+    let mut file = tree.create_sized(&path, size)?;
     let mut hasher = Sha256::new();
     let mut zeroed = Vec::new();
     let mut unverified = 0u64;
     let zeros = vec![0u8; bs as usize];
-    for blkid in 0..size.div_ceil(bs) {
+    // Cut short, the file holds the blocks before the cut and is made
+    // exactly that long: at the object's whole length, the zeros after
+    // the cut would read as the object's.
+    let cut = |file: &std::fs::File, blkid: u64, why: String| -> String {
+        match file.set_len((blkid * bs).min(size)) {
+            Ok(()) => why,
+            Err(e) => format!("{why}; and it could not be cut there: {e}"),
+        }
+    };
+    // Past its last block with data there is nothing to put in it, only
+    // the zeros to hash.
+    let end = if not_hashed.is_some() {
+        data_end.min(size)
+    } else {
+        size
+    };
+    for blkid in 0..end.div_ceil(bs) {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(fail(format!("interrupted at block {blkid}")).into());
+            let why = format!("interrupted at block {blkid}, the file holding those before it");
+            return Err(fail(cut(&file, blkid, why)).into());
         }
         let read = if blkid.saturating_mul(bs) >= data_end {
             Ok(zeros.clone())
@@ -483,7 +524,8 @@ fn write_object(
             Ok(b) => b,
             Err(e) => {
                 if strict {
-                    return Err(WriteError::Strict(format!("block {blkid}: {e}")));
+                    let why = format!("block {blkid}: {e}");
+                    return Err(WriteError::Strict(cut(&file, blkid, why)));
                 }
                 zeroed.push(Zeroed {
                     block: blkid,
@@ -499,15 +541,26 @@ fn write_object(
         if chunk.iter().any(|&b| b != 0) {
             file.seek(SeekFrom::Start(blkid * bs))
                 .and_then(|_| file.write_all(&chunk))
-                .map_err(|e| fail(format!("{}: {e}", path.display())))?;
+                .map_err(|e| {
+                    let why = format!(
+                        "{}: {e}, at block {blkid}, the file holding those before it",
+                        path.display()
+                    );
+                    fail(cut(&file, blkid, why))
+                })?;
         }
     }
-    file.set_len(size.div_ceil(bs) * bs)
-        .map_err(|e| fail(format!("{}: {e}", path.display())))?;
-    let hex = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok((hex, zeroed, unverified))
+    let sha256 = match not_hashed {
+        Some(why) => Err(why),
+        None => Ok(hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()),
+    };
+    Ok(Written {
+        sha256,
+        zeroed,
+        unverified,
+    })
 }

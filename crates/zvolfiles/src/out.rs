@@ -135,6 +135,24 @@ impl OutTree {
             .map_err(|e| OutError::Failed(format!("{}: {e}", path.display())))
     }
 
+    /// [`create`](Self::create), and the file `size` bytes long at once:
+    /// a hole its data goes into. The length was set last, after every
+    /// byte of it had been hashed — for a size no file can have, or more
+    /// than the output's filesystem takes in one, that was hours or years
+    /// of zeros before the same refusal. Refused, nothing is left at
+    /// `path`.
+    pub fn create_sized(&self, path: &Path, size: u64) -> Result<File, OutError> {
+        let file = self.create(path)?;
+        file.set_len(size).map_err(|e| {
+            let _ = std::fs::remove_file(path);
+            OutError::Failed(format!(
+                "{}: a file of {size} bytes: {e} (its size is damaged, or more than the output's filesystem takes in one file)",
+                path.display()
+            ))
+        })?;
+        Ok(file)
+    }
+
     /// `to` as a second name for `from`, a file this run wrote. `Ok(Some)`
     /// says why the output's filesystem takes no further name for it —
     /// ext4 stops at 65 000 — and the caller writes a copy instead.

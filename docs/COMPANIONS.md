@@ -478,7 +478,7 @@ zvolfiles objects  DATASET POOLSPEC [--txg N] [--key KEYSPEC] -o DIR
 | Z-02 | M | Decode system attributes (SA layout) for size, mode, uid/gid, times, link count; fall back to legacy `znode_phys` bonus. |
 | Z-03 | M | Regular files including sparse regions; symlinks (SA-embedded and object-based). |
 | Z-04 | S | Extended attributes: directory-based (`xattr=on`) and SA-based (`xattr=sa`). |
-| Z-05 | M | Manifest `manifest.json` in the output directory: every extracted path with size, mode, owner, times, SHA-256, and the error count for that file. |
+| Z-05 | M | Manifest `manifest.json` in the output directory: every extracted path with size, mode, owner, times, SHA-256, and the error count for that file. A file or object whose last hole is longer than 1 TiB — a damaged size, almost surely — is written with the data it has and made as long as it is said to be, and is not hashed: `not_hashed` says why. One longer than the output's filesystem takes in a file is refused before anything of it is read, and the run goes on to the next. |
 | Z-06 | M | Unreadable blocks become zeros with the range logged (SPEC F-33); `--strict` aborts instead. |
 | Z-07 | S | Hard links restored as hard links inside the output directory when both paths were extracted. |
 | Z-08 | S | `objects` (SPEC F-29): one file per object plus `objects.json` with dnode metadata — the fallback when Z-01 fails. |

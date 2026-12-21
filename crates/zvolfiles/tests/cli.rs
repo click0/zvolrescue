@@ -1128,62 +1128,81 @@ fn a_block_of_another_size_than_its_files_is_said() {
 
 /// A tree of 8 levels claiming 2^40 blocks over a pointer that is a
 /// hole: its blocks could not be counted, and `objects` looked for all
-/// of them, 56 days, without a word. It knows now that none hold data,
-/// says the rest is a hole at once, and a SIGINT ends the run.
-#[cfg(unix)]
+/// of them, 56 days, without a word. Then it knew that none hold data,
+/// said so, and hashed 2^49 bytes of zeros instead, days still, with the
+/// objects after it never come to unless someone stopped the run — which
+/// ended it. A hole that long is not hashed, and a file longer than the
+/// output's filesystem takes is refused before a byte of it is: either
+/// way the run goes on to the next object, and ends.
 #[test]
-fn a_tree_too_tall_to_count_is_said_at_once() {
-    use std::io::{BufRead, BufReader};
+fn an_object_of_petabytes_does_not_hold_up_the_rest() {
     let dir = scratch("dmg-tall");
     let m = damaged(&dir, ZplDamage::LinkTall);
     let out = dir.join("objs");
+    let log = dir.join("log.jsonl");
     let mut child = Command::new(env!("CARGO_BIN_EXE_zvolfiles"))
-        .args([
-            "objects",
-            "tank/fs",
-            &m[0],
-            &m[1],
-            "-o",
-            out.to_str().unwrap(),
-        ])
+        .args(["objects", "tank/fs", &m[0], &m[1]])
+        .arg("-o")
+        .arg(&out)
+        .arg("--evidence-log")
+        .arg(&log)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .expect("run zvolfiles");
-    let stderr = child.stderr.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().expect("wait") {
+            break s;
         }
-    });
-    let said = loop {
-        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
-            Ok(l) if l.contains("object 8:") => break l,
-            Ok(_) => {}
-            Err(_) => {
-                child.kill().ok();
-                panic!("nothing said of object 8 within a minute");
-            }
+        if started.elapsed().as_secs() > 60 {
+            child.kill().ok();
+            panic!("still at it after a minute");
         }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    assert!(
-        said.contains("the rest is a hole, hashed as zeros"),
-        "{said}"
-    );
-    assert!(
-        said.contains("its last block with data ends at byte 0"),
-        "{said}"
-    );
-    let killed = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    let status = child.wait().unwrap();
-    assert_eq!(status.code(), Some(6), "{said}");
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("objects.json")).unwrap()).unwrap();
+    let objects = index["objects"].as_array().unwrap();
+    let tall = objects.iter().find(|o| o["object"] == 8).unwrap();
+    let file = out.join("objects/000008.bin");
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    // Whether a file of 2^49 bytes can be depends on where the test runs.
+    if tall.get("error").is_some() {
+        assert_eq!(status.code(), Some(4), "{tall}");
+        assert!(
+            text(&tall["error"]).contains(&format!("a file of {} bytes: ", tall["size"])),
+            "{tall}"
+        );
+        assert!(!file.exists());
+    } else {
+        assert_eq!(status.code(), Some(0), "{tall}");
+        assert!(
+            text(&tall["not_hashed"]).starts_with("not hashed: the last "),
+            "{tall}"
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len(),
+            tall["size"].as_u64().unwrap()
+        );
+        let rec: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+        assert!(
+            rec["outputs"].as_array().unwrap().iter().any(|o| o["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("000008.bin"))
+                && o.get("sha256").is_none_or(|h| h.is_null())),
+            "on the record, and not hashed: {}",
+            rec["outputs"]
+        );
+    }
+    assert!(tall.get("sha256").is_none(), "{tall}");
+    // The ones after it are there.
+    let after = objects
+        .iter()
+        .filter(|o| o["object"].as_u64() > Some(8) && o.get("sha256").is_some())
+        .count();
+    assert!(after > 0, "{index}");
 }
 
 /// A pool that went down with a write in the dataset's intent log:

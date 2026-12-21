@@ -64,6 +64,10 @@ pub struct Extracted {
     pub rdev: Option<Rdev>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Why a file that was written has no `sha256`: a hole at its end
+    /// longer than is hashed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_hashed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// A symbolic link's target as the bytes it is, in hex, present only
@@ -201,6 +205,8 @@ struct Written {
     /// Where it was written: at its path, or under a short name.
     out: PathBuf,
     sha256: Option<String>,
+    /// Why it has none.
+    not_hashed: Option<String>,
     /// What of it was written as zeros: the same bytes under every name.
     zeroed: Vec<Zeroed>,
     /// Its blocks that nothing verified, the same under every name.
@@ -549,7 +555,8 @@ impl From<OutError> for CopyError {
 
 /// What a copied file came to.
 struct Copied {
-    sha256: String,
+    /// Of the whole file, or why it was not taken.
+    sha256: Result<String, String>,
     zeroed: Vec<Zeroed>,
     /// Blocks read that nothing verified (`checksum=off`).
     unverified: u64,
@@ -601,7 +608,10 @@ fn copy_file(
     } else {
         crate::common::data_end(&obj, bs)
     };
-    if size.saturating_sub(blocks_end) > TAIL_NOTE {
+    let not_hashed = crate::common::not_hashed(size, blocks_end);
+    if let Some(why) = &not_hashed {
+        errln!("zvolfiles: {shown}: {why}; its last block with data ends at byte {blocks_end}");
+    } else if size.saturating_sub(blocks_end) > TAIL_NOTE {
         errln!(
             "zvolfiles: {shown}: {size} bytes, and its last block with data ends at byte {blocks_end}: the rest is a hole, hashed as zeros (a sparse file, or a damaged size or block count; SIGINT stops the run)"
         );
@@ -610,7 +620,7 @@ fn copy_file(
             "zvolfiles: {shown}: {size} bytes, and its block pointers could not say where its last block with data is: every block to its size is looked for (SIGINT stops the run)"
         );
     }
-    let mut file = tree.create(to).map_err(CopyError::NotMade)?;
+    let mut file = tree.create_sized(to, size).map_err(CopyError::NotMade)?;
     let mut hasher = Sha256::new();
     let mut written = 0u64;
     let mut zeroed = Vec::new();
@@ -619,17 +629,24 @@ fn copy_file(
         zero(&mut zeroed, 0, 0, size, NO_BLOCK_SIZE.to_string());
     }
     let zeros = vec![0u8; bs as usize];
-    // A file cut short — by a signal or by `--strict` — holds the bytes
-    // before the cut, holes among them, and is made exactly that long:
-    // it ended at the last block with data, shorter than the bytes the
-    // manifest said it held.
+    // A file cut short — by a signal, by `--strict` or by an output that
+    // refused a write — holds the bytes before the cut, holes among them,
+    // and is made exactly that long: left at the file's whole length, the
+    // zeros after the cut would read as the file's.
     let cut = |file: &std::fs::File, at: u64, why: String| -> String {
         match file.set_len(at) {
             Ok(()) => why,
             Err(e) => format!("{why}; and it could not be made {at} bytes long: {e}"),
         }
     };
-    while written < size {
+    // The file is as long as it is to be: past its last block with data
+    // there is nothing to put in it, only the zeros to hash.
+    let end = if not_hashed.is_some() {
+        blocks_end.min(size)
+    } else {
+        size
+    };
+    while written < end {
         if stop.load(Ordering::Relaxed) {
             return Err(fail(cut(
                 &file,
@@ -697,17 +714,24 @@ fn copy_file(
         if piece.iter().any(|&b| b != 0) {
             file.seek(SeekFrom::Start(written))
                 .and_then(|_| file.write_all(&piece))
-                .map_err(|e| fail(format!("{}: {e}", to.display())))?;
+                .map_err(|e| {
+                    let why = format!(
+                        "{}: {e}, after {written} of {size} bytes, which the file holds",
+                        to.display()
+                    );
+                    fail(cut(&file, written, why))
+                })?;
         }
         written += want as u64;
     }
-    file.set_len(written)
-        .map_err(|e| fail(format!("{}: {e}", to.display())))?;
-    let sha256 = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = match not_hashed {
+        Some(why) => Err(why),
+        None => Ok(hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()),
+    };
     Ok(Copied {
         sha256,
         zeroed,
@@ -1165,7 +1189,12 @@ pub fn run(g: &Global, spec: &PoolSpec, dataset: &str, at: &AtArgs, opts: &Optio
                     (None, Some(h)) => out.output.join(zvol_common::evidence::path_from_hex(h)?),
                     (None, None) => out.output.join(&f.path),
                 };
-                Some(FileRef::known(&at, f.sha256.as_ref()?))
+                match &f.sha256 {
+                    Some(sha) => Some(FileRef::known(&at, sha)),
+                    // Written and not hashed: on the record all the same,
+                    // at the size it has.
+                    None => f.not_hashed.as_ref().map(|_| FileRef::stat(&at)),
+                }
             }),
     );
     // A device refused a read: every incident on stderr, and the stop —
@@ -1228,6 +1257,7 @@ fn record_of(fs: &Filesystem<'_, '_>, e: &Entry, z: &Znode) -> Extracted {
         times: Some(Times::of(z)),
         rdev: Rdev::of(z),
         sha256: None,
+        not_hashed: None,
         target: None,
         target_hex: None,
         hardlink_to: None,
@@ -1471,6 +1501,7 @@ fn write_entry(
                         record.hardlink_to = Some(first.path.clone());
                         record.hardlink_to_hex = first.path_hex.clone();
                         record.sha256 = first.sha256.clone();
+                        record.not_hashed = first.not_hashed.clone();
                         record.errors = first.zeroed.len() as u64;
                         record.zeroed = first.zeroed;
                         record.unverified = first.unverified;
@@ -1512,7 +1543,10 @@ fn write_entry(
                             first.reason
                         );
                     }
-                    record.sha256 = Some(copied.sha256.clone());
+                    match copied.sha256 {
+                        Ok(sha) => record.sha256 = Some(sha),
+                        Err(why) => record.not_hashed = Some(why),
+                    }
                     record.errors = copied.zeroed.len() as u64;
                     record.zeroed = copied.zeroed.clone();
                     record.unverified = copied.unverified;
@@ -1527,7 +1561,8 @@ fn write_entry(
                                 path: e.path.clone(),
                                 path_hex: path_hex(e),
                                 out: to.clone(),
-                                sha256: Some(copied.sha256),
+                                sha256: record.sha256.clone(),
+                                not_hashed: record.not_hashed.clone(),
                                 zeroed: copied.zeroed,
                                 unverified: copied.unverified,
                             },
@@ -1621,6 +1656,7 @@ fn failed(e: &Entry, why: &str) -> Extracted {
         times: None,
         rdev: None,
         sha256: None,
+        not_hashed: None,
         target: None,
         target_hex: None,
         hardlink_to: None,

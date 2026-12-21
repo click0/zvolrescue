@@ -29,6 +29,18 @@ worst of it runs that left something behind and ended 0.
   the run that was never stopped comes to: the image, its hash, what it
   lost and what nothing verified.
 
+### Changed
+
+* **A hole longer than 1 TiB at the end of a file is not hashed** by
+  `zvolfiles extract` and `objects`. A damaged size of petabytes was
+  hashed for days, zeros without end, and what came after that file or
+  object was never come to. The file is written with the data it has and
+  made as long as it is said to be, and the manifest and the index say
+  why it has no hash (`not_hashed`). The length is asked for first and
+  not last, so that a size no file can have, or more than the output's
+  filesystem takes in one, is refused at once, as that file's error, and
+  the run goes on.
+
 ### Fixed
 
 * **A reader that leaves does not end the run.** `zvolrescue dump … 2>&1

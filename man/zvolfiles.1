@@ -187,6 +187,12 @@ says which bytes and why
 a leaf of a directory that cannot be read loses the entries in it and
 no others, and is named on the directory's record
 .Pq Li contents_errors .
+A file whose last hole is longer than 1 TiB \(em a damaged size, almost
+surely \(em is written with the data it has and made as long as it is
+said to be, and is not hashed: the manifest says why
+.Pq Li not_hashed .
+One longer than the output's filesystem takes in a file is refused at
+once, and the run goes on to the next.
 The manifest records every file's four times to the nanosecond, before
 1970 too, and any extended attribute it could not read.
 The manifest is
@@ -270,6 +276,9 @@ Only the object set has to be readable: a master node or system
 attribute table that is not is said on standard error and in
 .Pa objects.json ,
 and the objects are written all the same.
+An object of a damaged size is written, and not hashed, or refused, as a
+file is by
+.Cm extract .
 The index is
 .Pa objects.json ,
 or

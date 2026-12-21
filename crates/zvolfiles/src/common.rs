@@ -32,6 +32,28 @@ pub fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
 /// hashes for days.
 pub const TAIL_NOTE: u64 = 1 << 30;
 
+/// The longest hole at the end of a file or object that is hashed.
+///
+/// A size is what the metadata says, and damaged metadata says sizes of
+/// petabytes: one such object was hashed for days, zeros without end,
+/// and the objects after it were never come to. A run past it writes the
+/// data the object has, makes the file as long as it is said to be, and
+/// records that it was not hashed, and why. Larger than any sparse file
+/// met so far, and still hashed within the hour.
+pub const HASHED_HOLE: u64 = 1 << 40;
+
+/// Why a file of `size` bytes whose last block with data ends at
+/// `data_end` is not hashed: the hole after it is longer than
+/// [`HASHED_HOLE`]. `None` for one that is.
+pub fn not_hashed(size: u64, data_end: u64) -> Option<String> {
+    let hole = size.saturating_sub(data_end);
+    (hole > HASHED_HOLE).then(|| {
+        format!(
+            "not hashed: the last {hole} of its {size} bytes are a hole, more than the {HASHED_HOLE} that are hashed (a sparse file, or a damaged size)"
+        )
+    })
+}
+
 /// Where an object's last block with data ends, in bytes of `bs`: from
 /// its pointers where they say, and from `dn_maxblkid` where they do
 /// not — never past it, since a read there is of nothing. The second
@@ -466,4 +488,28 @@ fn unlock(
         KeyMaterial::from_spec(spec)
     };
     zvol_common::dataset_keys("zvolfiles", name, material, enc)
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use super::{not_hashed, HASHED_HOLE};
+
+    /// A hole at the end is hashed up to a length, and past it the file
+    /// says why it has no hash; what the file holds before it is not
+    /// counted against it.
+    #[test]
+    fn a_hole_is_hashed_up_to_a_length() {
+        assert_eq!(not_hashed(0, 0), None);
+        assert_eq!(not_hashed(HASHED_HOLE, 0), None);
+        assert_eq!(not_hashed(5 * HASHED_HOLE, 4 * HASHED_HOLE), None);
+        // A file shorter than its last block: no hole at all.
+        assert_eq!(not_hashed(100, 4096), None);
+        let size = HASHED_HOLE + 4097;
+        let why = not_hashed(size, 4096).expect("a byte too many");
+        assert!(
+            why.contains(&format!("the last {} of its {size}", HASHED_HOLE + 1)),
+            "{why}"
+        );
+        assert!(not_hashed(u64::MAX, 0).is_some());
+    }
 }
