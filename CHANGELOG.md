@@ -23,6 +23,17 @@ worst of it runs that left something behind and ended 0.
 
 ### Added
 
+* **The programs, whole, over damaged pools.** The fuzz target `pool`
+  reads a pool damaged under its checksums through the library; what the
+  programs are besides — how they search, extract, write, record and end
+  — it does not reach. `tests/damaged-pools.py` writes its inputs out as
+  member images, runs every command of the five over each, and changes
+  of them once they are done, and holds them to what no input may do: a
+  panic, a run past a minute or past 1.5 GiB, an exit status the manuals
+  do not give, an image or a hash that is not what the record says, a
+  report of the run's own log that does not verify, a member changed. CI
+  runs it for two minutes after the fuzzing, over what the target has
+  just kept.
 * **An extraction stopped at every block.** A volume with blocks that do
   not read and blocks with no checksum is extracted, stopped at each of
   its blocks and taken up again, once and twice, and has to come to what
@@ -99,6 +110,12 @@ worst of it runs that left something behind and ended 0.
   past the first 32 or an override of the reading direction in a name
   went out as itself in `-f json`, as it no longer did in the text; it
   is escaped now, and the document says what it said.
+* **The fuzzing in CI can fail.** The status of each target's line was
+  that of the `tail` it ended in, and a step runs without `pipefail`:
+  the job was green whatever a target found. The logs of the last ninety
+  runs were read back: none had found anything. The same held for the
+  limits on speed and memory of `tests/bench.sh`, and for
+  `tests/zstd-bench.sh`; the last run was within them.
 
 ## v0.9.20 — 2026-12-04
 

@@ -359,7 +359,8 @@ jobs:
           r="/tmp/hz/noring0.img /tmp/hz/noring1.img /tmp/hz/noring2.img /tmp/hz/noring3.img"
           sed 's/nolabel/noring/g' /tmp/hz/swapped.json > /tmp/hz/swapped-noring.json
           if ./target/release/zvolrescue -q list $r --hints /tmp/hz/swapped-noring.json --search-order; then echo "an uberblock survived; the case is void"; exit 1; else test $? = 3; fi
-          ./target/release/zvolcarve roots $r -o /tmp/hz/roots | tee /tmp/hz/roots.txt
+          ./target/release/zvolcarve roots $r -o /tmp/hz/roots > /tmp/hz/roots.txt
+          cat /tmp/hz/roots.txt
           grep -q -- "--hints LAYOUT --roots /tmp/hz/roots (and --search-order" /tmp/hz/roots.txt
           ./target/release/zvolrescue dump tank/vm/disk0 $r --hints /tmp/hz/swapped-noring.json --search-order --roots /tmp/hz/roots -o /tmp/hz/from-roots.img 2>/tmp/hz/roots.err || { cat /tmp/hz/roots.err; exit 1; }
           cat /tmp/hz/roots.err
@@ -1075,7 +1076,8 @@ jobs:
           cargo run -q -p zfs-read --example mkfixture -- /tmp/f64w mirror 12 sample
           ./target/release/zvolrescue -q dump tank/vm/disk0 -o /tmp/f64w.disk0.img /tmp/f64w/member0.img /tmp/f64w/member1.img
           cmp /tmp/f64.disk0.img /tmp/f64w.disk0.img
-          ./target/release/zvoltimeline -q --roots /tmp/f64out $m | tee /tmp/f64.timeline
+          ./target/release/zvoltimeline -q --roots /tmp/f64out $m > /tmp/f64.timeline
+          cat /tmp/f64.timeline
           grep -q ' destroyed  *tank/vm/disk0 ' /tmp/f64.timeline
           grep -q -- '-> zvolrescue dump tank/vm/disk0 .* --roots /tmp/f64out ' /tmp/f64.timeline
           grep -q 'from object-set headers found in raw space' /tmp/f64.timeline
@@ -1754,6 +1756,10 @@ jobs:
           # N-08 ratios are against a disk's read rate, which a warm page
           # cache is not — see tests/bench.sh).
           cargo build --release -p zfs-read --examples
+          # A step runs under `bash -e` and no more: without this the
+          # status of the line is `tee`'s, and a rate below the floor or
+          # memory past the limit failed nothing.
+          set -o pipefail
           tests/bench.sh ./target/release/zvolrescue ./target/release/examples/mkfixture /tmp/bench 512 | tee /tmp/bench.md
           rm -rf /tmp/bench
       - name: The same inputs give the same bytes, twice (SPEC N-05)
@@ -1794,6 +1800,7 @@ jobs:
           # the table is the record behind D-8.
           zstd --version
           cargo build --release -p zfs-ondisk --example zstd-bench
+          set -o pipefail # or the status is `tee`'s
           tests/zstd-bench.sh ./target/release/zvolrescue ./target/release/examples/mkfixture ./target/release/examples/zstd-bench /tmp/zstd 64 3 | tee /tmp/zstd.md
 
   fuzz:
@@ -1829,6 +1836,13 @@ jobs:
           # time; a panic — an overflow among them, which a release build
           # does not check — an abort or a run past the time limit on one
           # input fails the job with that input saved under fuzz/artifacts.
+          #
+          # `pipefail`, or nothing fails here at all: a step runs under
+          # `bash -e` and no more, the status of a target's line was
+          # that of the `tail` it ends in, and this job was green
+          # whatever a target found. (The logs of the last ninety runs
+          # were read back when this was seen: none had found anything.)
+          set -o pipefail
           cargo fuzz build
           fail=0
           for t in $(cargo fuzz list); do
@@ -1839,11 +1853,27 @@ jobs:
             fi
           done
           exit $fail
+      - name: The programs, whole, over the pools the target kept (SPEC §9)
+        run: |
+          # What `pool` reads through the library, the five programs
+          # search, extract, write, record and end on: every command of
+          # each, over the seeds, what the target has just kept, and
+          # changes of them, for two minutes. With the checks of a fuzz
+          # build in them, an offset that wraps is a panic here too.
+          export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
+          export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+          cargo build --release
+          cargo build --release -p zfs-read --example mkdamaged
+          export TMPDIR="$RUNNER_TEMP/damaged"
+          mkdir -p "$TMPDIR"
+          python3 tests/damaged-pools.py target/release --seconds 120 --seed "$GITHUB_RUN_NUMBER" fuzz/seeds/pool fuzz/corpus/pool
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: fuzz-artifacts
-          path: fuzz/artifacts
+          path: |
+            fuzz/artifacts
+            ${{ runner.temp }}/damaged/damaged-pools-found-*
           if-no-files-found: ignore
 
   miri:
