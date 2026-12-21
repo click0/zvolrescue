@@ -452,11 +452,12 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 report.blocks_zeroed,
                 report.blocks_salvaged
             );
-            if report.blocks_unverified > 0 {
-                outln!(
-                    "  UNVERIFIED: {} of the {} block(s) read carry no checksum (checksum=off): written as the members gave them, and checked by nothing",
-                    report.blocks_unverified, report.blocks_read
-                );
+            if let Some(says) = zvol_common::resume::unverified_said(
+                report.blocks_unverified,
+                report.blocks_read,
+                start_block > 0,
+            ) {
+                outln!("  {says}");
             }
             outln!("  sha256: {}", report.sha256);
             if let Some(h) = &report.sha1 {

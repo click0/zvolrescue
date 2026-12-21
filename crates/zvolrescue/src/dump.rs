@@ -67,8 +67,9 @@ struct DumpOut {
     blocksize: u64,
     blocks_total: u64,
     blocks_read: u64,
-    /// Those of `blocks_read` that nothing verified: their pointers
-    /// name no checksum (`checksum=off`).
+    /// Blocks that nothing verified: their pointers name no checksum
+    /// (`checksum=off`). Of the whole image, as the blocks lost are:
+    /// those before a resume are among them.
     blocks_unverified: u64,
     blocks_holes: u64,
     blocks_zeroed: u64,
@@ -295,7 +296,9 @@ fn keep_earlier(
             .blocks_read
             .checked_add(was.blocks_holes)
             .is_some_and(|n| n <= was.blocks_total)
-        && was.blocks_unverified <= was.blocks_read
+        // Of the whole image, where the blocks read are of the run that
+        // finished it: more than those, in an image that was resumed.
+        && was.blocks_unverified <= was.blocks_total
         && was.bytes_written <= was.volsize;
     if !its_own {
         errln!(
@@ -904,11 +907,12 @@ fn print_text(out: &RunOut) {
             "  blocks: {} total, {} read, {} holes, {} zeroed (unreadable), {} salvaged (unreadable sectors zeroed); {written} in {:.1}s",
             v.blocks_total, v.blocks_read, v.blocks_holes, v.blocks_zeroed, v.blocks_salvaged, v.seconds
         );
-        if v.blocks_unverified > 0 {
-            outln!(
-                "  UNVERIFIED: {} of the {} block(s) read carry no checksum (checksum=off): written as the members gave them, and checked by nothing",
-                v.blocks_unverified, v.blocks_read
-            );
+        if let Some(says) = resume::unverified_said(
+            v.blocks_unverified,
+            v.blocks_read,
+            v.resumed_from_block > 0 || v.kept,
+        ) {
+            outln!("  {says}");
         }
         if let Some(says) = &v.intent_log_says {
             outln!("  INTENT LOG NOT APPLIED: {says}");

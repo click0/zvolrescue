@@ -21,6 +21,14 @@ kept, cut off from their readers and out of disk, stopped at every
 block, and the lines no test runs were read. What it found is below, the
 worst of it runs that left something behind and ended 0.
 
+### Added
+
+* **An extraction stopped at every block.** A volume with blocks that do
+  not read and blocks with no checksum is extracted, stopped at each of
+  its blocks and taken up again, once and twice, and has to come to what
+  the run that was never stopped comes to: the image, its hash, what it
+  lost and what nothing verified.
+
 ### Fixed
 
 * **A reader that leaves does not end the run.** `zvolrescue dump … 2>&1
@@ -47,6 +55,13 @@ worst of it runs that left something behind and ended 0.
   its own size — and wrote it, padded or cut to fit, counted as read. It
   is refused by its pointer now, before a member is asked for it, and
   written as zeros and said to be.
+* **A resumed image has the count of blocks nothing verified**
+  (`checksum=off`) of the whole image. A state with those alone in it
+  left them out, and an extraction stopped once said of the blocks
+  before the stop that all had been checked. Where the count is of an
+  image that was resumed it is no longer said to be "of the blocks
+  read", which are those of the last run alone, and a `-r --resume` no
+  longer takes such an image for one that is not the volume's.
 * **JSON on a terminal shows what is not seen.** A control character
   past the first 32 or an override of the reading direction in a name
   went out as itself in `-f json`, as it no longer did in the text; it

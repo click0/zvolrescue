@@ -36,9 +36,9 @@ pub struct State {
     /// Blocks `0..blocks_done` are complete in the output.
     pub blocks_done: u64,
     /// What those blocks lost: the ranges written as zeros, and how many
-    /// blocks were. Absent in a state with nothing lost, and in one an
-    /// earlier version wrote.
-    #[serde(default, skip_serializing_if = "Lost::is_empty")]
+    /// blocks were — and how many nothing verified. Absent in a state
+    /// with none of it, and in one an earlier version wrote.
+    #[serde(default, skip_serializing_if = "Lost::says_nothing")]
     pub lost: Lost,
     /// SHA-256 of the image's first `blocks_done` blocks as the run
     /// wrote them. A resume reads them back to hash them, and takes the
@@ -116,9 +116,14 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Lost {
-    /// Nothing lost.
-    pub fn is_empty(&self) -> bool {
-        self.bad.is_empty() && self.blocks_zeroed == 0 && self.blocks_salvaged == 0
+    /// Nothing lost, and nothing unverified: there is nothing of it to
+    /// carry to a resume.
+    ///
+    /// Every count is asked, whichever is added: the blocks nothing
+    /// verified were counted here and not asked for, and a state with
+    /// those alone left them out.
+    pub fn says_nothing(&self) -> bool {
+        *self == Lost::default()
     }
 
     /// These, and what `report` lost in the blocks before `blocks_done`.
@@ -528,6 +533,22 @@ impl<'a> Saver<'a> {
     }
 }
 
+/// What a summary says of the blocks nothing verified (`checksum=off`),
+/// `None` when there are none. They are counted over the whole image,
+/// and `blocks_read` only over the blocks this run read: `resumed` — or
+/// kept from the run before — the one is not a part of the other, and
+/// "4 of the 1 block(s) read" is what it would come to.
+pub fn unverified_said(unverified: u64, read: u64, resumed: bool) -> Option<String> {
+    let which = match (unverified, resumed) {
+        (0, _) => return None,
+        (n, true) => format!("{n} block(s) of the image"),
+        (n, false) => format!("{n} of the {read} block(s) read"),
+    };
+    Some(format!(
+        "UNVERIFIED: {which} carry no checksum (checksum=off): written as the members gave them, and checked by nothing"
+    ))
+}
+
 /// The image is whole: nothing to resume.
 pub fn clear(state_path: &Path) {
     let _ = std::fs::remove_file(state_path);
@@ -931,7 +952,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(start, 2);
-        assert!(lost.is_empty());
+        assert!(lost.says_nothing());
         sink.write_at(8192, &[7u8; 8192]).unwrap();
         sink.finish(16384).unwrap();
         let mut whole = prefix.clone();
@@ -1204,6 +1225,29 @@ mod tests {
         assert_eq!(blkids, [0, 3]);
         assert_eq!(second.bad[0].reason, "checksum");
 
+        // Blocks nothing verified are carried with nothing lost beside
+        // them: a state left them out, and the image of a volume with
+        // `checksum=off`, stopped once, came out as one whose every
+        // block before the stop had been checked.
+        let unchecked = Report {
+            blocks_read: 2,
+            blocks_unverified: 2,
+            ..report(Vec::new(), 0)
+        };
+        let lost = Lost::default().and(&unchecked, 2);
+        write(&out, &path(&out), &expected(), 2, &lost, Some(&zeros)).unwrap();
+        let (start, _, _, back) = open(
+            "test",
+            "tank/vm/disk0",
+            &out,
+            &expected(),
+            Extra::none(),
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!((start, back.blocks_unverified), (2, 2));
+
         // A state with nothing lost says nothing of it, as before.
         write(&out, &path(&out), &expected(), 2, &Lost::default(), None).unwrap();
         let text = std::fs::read_to_string(path(&out)).unwrap();
@@ -1241,6 +1285,25 @@ mod tests {
         write(&out, &path(&out), &expected(), 2, &over, Some(&zeros)).unwrap();
         let back: State = serde_json::from_slice(&std::fs::read(path(&out)).unwrap()).unwrap();
         assert_eq!(back.lost, over);
+    }
+
+    /// The blocks nothing verified are counted over the image, those
+    /// read over the run: one is a part of the other only in a run that
+    /// read the image from its first block.
+    #[test]
+    fn unverified_blocks_are_said_of_what_they_are_counted_over() {
+        assert_eq!(unverified_said(0, 9, false), None);
+        assert_eq!(unverified_said(0, 9, true), None);
+        let said = unverified_said(4, 9, false).unwrap();
+        assert!(
+            said.starts_with("UNVERIFIED: 4 of the 9 block(s) read "),
+            "{said}"
+        );
+        let said = unverified_said(4, 1, true).unwrap();
+        assert!(
+            said.starts_with("UNVERIFIED: 4 block(s) of the image "),
+            "{said}"
+        );
     }
 
     /// An image named by the stream the summary goes to is refused: the
