@@ -40,6 +40,13 @@ worst of it runs that left something behind and ended 0.
   no record. Messages that cannot be written are lost and nothing else
   is; a result that standard output cannot take is said on standard
   error, and a run that would have ended 0 ends 1.
+* **A block of another size than the volume's stays out of the image.**
+  Such a block is refused, since padded or cut to fit it is not the
+  volume's; and then the salvage of blocks a member refused in part was
+  tried on it, read it whole, found its checksum right — for a block of
+  its own size — and wrote it, padded or cut to fit, counted as read. It
+  is refused by its pointer now, before a member is asked for it, and
+  written as zeros and said to be.
 * **JSON on a terminal shows what is not seen.** A control character
   past the first 32 or an override of the reading direction in a name
   went out as itself in `-f json`, as it no longer did in the text; it

@@ -394,20 +394,25 @@ pub fn extract_from(
         let offset = blkid * bs;
         let take = (volsize - offset).min(bs) as usize;
         let located = obj.locate(blkid);
+        let other_size = |len: u64| {
+            ReadError::Io(format!(
+                "block {blkid} is {len} bytes, and the volume's blocks are {bs}"
+            ))
+        };
         let result = match &located {
             Ok(None) => Ok(None),
             // A block of another size than the volume's is not one of
             // its blocks: padded or cut to fit, it was written into the
-            // image as read, and nothing said so.
+            // image as read, and nothing said so. Its pointer says so
+            // before a member is asked for it, as for any object
+            // (`ObjectReader::read_blkid`).
+            Ok(Some(bp)) if bp.lsize != bs => Err(other_size(bp.lsize)),
             Ok(Some(bp)) => obj.reader().read_block(bp, false).and_then(|b| {
                 if b.data.len() == bs as usize {
                     let unverified = b.unverified();
                     Ok(Some((b.data, unverified)))
                 } else {
-                    Err(ReadError::Io(format!(
-                        "block {blkid} is {} bytes, and the volume's blocks are {bs}",
-                        b.data.len()
-                    )))
+                    Err(other_size(b.data.len() as u64))
                 }
             }),
             Err(e) => Err(e.clone()),
@@ -462,7 +467,13 @@ pub fn extract_from(
                 // A member that refused part of the block may still give
                 // the rest (SPEC F-33): keep every sector it will, zero
                 // only what it will not, and say which is which.
-                let bp = located.as_ref().ok().and_then(|b| b.as_ref());
+                // Not of a block that is not the volume's: it reads whole
+                // and verifies, as what it is.
+                let bp = located
+                    .as_ref()
+                    .ok()
+                    .and_then(|b| b.as_ref())
+                    .filter(|bp| bp.lsize == bs);
                 match bp.and_then(|bp| salvage(obj.reader(), bp, &e)) {
                     Some(Salvaged::Whole(mut data)) => {
                         // The retry read every sector and the checksum
@@ -1657,6 +1668,64 @@ mod tests {
         );
         assert!(r.bad.is_empty());
         assert_eq!(sink.data, expected_image());
+    }
+
+    /// A pointer whose block is not the volume's block size is refused,
+    /// and stays refused: the salvage of a block a member refused in
+    /// part was tried on it too, read it whole, found its checksum
+    /// right — it is right, for a block of another size — and wrote it
+    /// into the image, padded or cut to fit, as a block read.
+    #[test]
+    fn a_block_of_another_size_is_not_brought_back_by_the_salvage() {
+        use crate::fixture::{mutating, Site};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        // The pointer to block 0 is the one with block 0's address: its
+        // `blk_prop` has the logical size in sectors, less one, in the
+        // low 16 bits.
+        for sectors in [1u64, 8, 32] {
+            let made = Rc::new(Cell::new(0));
+            let seen = made.clone();
+            let change = move |site: Site, bytes: &mut [u8]| {
+                if !matches!(site, Site::Block(_)) {
+                    return;
+                }
+                let word = |b: &[u8], at: usize| {
+                    u64::from_le_bytes(b[at..at + 8].try_into().expect("eight bytes"))
+                };
+                let dva = crate::fixture::SAMPLE_ZVOL_BLOCK0_OFFSET >> 9;
+                for at in (0..bytes.len().saturating_sub(127)).step_by(64) {
+                    let prop = word(bytes, at + 48);
+                    if word(bytes, at + 8) == dva && prop & 0xffff == 15 {
+                        let prop = (prop & !0xffff) | (sectors - 1);
+                        bytes[at + 48..at + 56].copy_from_slice(&prop.to_le_bytes());
+                        seen.set(seen.get() + 1);
+                    }
+                }
+            };
+            let (s, a, ub, _) = mutating(change, build);
+            assert_eq!(made.get(), 1, "the pointer to block 0 was met once");
+            let reader = PoolReader::new(&a, vec![Some(&s[0] as &dyn BlockSource)]);
+            let (r, sink) = extract_all(&reader, &ub);
+            assert_eq!(
+                (r.blocks_read, r.blocks_zeroed, r.blocks_salvaged),
+                (1, 1, 0),
+                "{sectors} sector(s)"
+            );
+            let mut want = expected_image();
+            want[..8192].fill(0);
+            assert!(sink.data == want, "{sectors} sector(s)");
+            assert_eq!((r.bad.len(), r.bad[0].blkid, r.bad[0].len), (1, 0, 8192));
+            assert!(
+                r.bad[0].reason.ends_with(&format!(
+                    "block 0 is {} bytes, and the volume's blocks are 8192",
+                    sectors * 512
+                )),
+                "{}",
+                r.bad[0].reason
+            );
+        }
     }
 
     /// A pool of two mirrors: the MOS on `mirror-0`, the volume's data on
