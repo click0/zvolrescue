@@ -155,14 +155,21 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         let mut reads = spec.reads();
         reads.extend(members.paths.iter().cloned());
         let guard = WriteGuard::new(g, &reads);
-        for (what, path) in [("-o", dir.clone()), ("to write", dir.join(ZEROPOINT))] {
+        for (what, path) in [
+            ("-o", dir.clone()),
+            ("to write", dir.join(ZEROPOINT)),
+            (
+                "to write",
+                zvol_common::resume::tmp_path(&dir.join(ZEROPOINT)),
+            ),
+        ] {
             if let Err(code) = guard.refuse("zvolcarve", what, &path) {
-                return code;
+                return zvol_common::end_early(g, "zvolcarve", spec, code);
             }
         }
         if let Err(e) = std::fs::create_dir_all(dir) {
             errln!("zvolcarve: {}: {e}", dir.display());
-            return exit::USAGE;
+            return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
         }
     }
 
@@ -192,7 +199,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             Ok(s) => s,
             Err(e) => {
                 errln!("zvolcarve: {}: {e}", members.paths[i].display());
-                return exit::UNRECOVERABLE;
+                return zvol_common::end_early(g, "zvolcarve", spec, exit::UNRECOVERABLE);
             }
         };
         let probes = anchors(&scan);
@@ -208,7 +215,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             Ok(v) => v,
             Err(e) => {
                 errln!("zvolcarve: {}: {e}", members.paths[i].display());
-                return exit::UNRECOVERABLE;
+                return zvol_common::end_early(g, "zvolcarve", spec, exit::UNRECOVERABLE);
             }
         };
         out.push(MemberOut {
@@ -254,9 +261,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     };
     if let Some(dir) = &opts.output {
         let path = dir.join(ZEROPOINT);
-        if let Err(e) = std::fs::write(&path, &json) {
+        if let Err(e) = zvol_common::resume::replace(&path, json.as_bytes()) {
             errln!("zvolcarve: {}: {e}", path.display());
-            return exit::USAGE;
+            return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
         }
     }
     match g.format {

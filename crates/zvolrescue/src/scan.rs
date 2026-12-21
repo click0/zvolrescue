@@ -1573,6 +1573,25 @@ pub fn run(
         Format::Text => print_text(&out, g.verbose),
     }
     let mut written: Vec<evidence::FileRef> = Vec::new();
+    let read = || {
+        let mut read = devices.to_vec();
+        read.extend(open.map_files());
+        read
+    };
+    // The members are read by now, and what was found is on the record
+    // whatever becomes of the label: a run whose label was refused or
+    // could not be written ended with nothing in the evidence log.
+    let without_label = |code: u8| {
+        zvol_common::end_run(
+            g,
+            "zvolrescue",
+            &json,
+            code,
+            &read(),
+            Vec::new(),
+            &open.ledger,
+        )
+    };
     if let Some(label) = &emit.emit_label {
         // The label is for a *copy* of the disk, and so is its geometry:
         // a member, the hints, a map, a device under any of them or a log
@@ -1586,7 +1605,7 @@ pub fn run(
         let guard = WriteGuard::new(g, &reads);
         for path in [label.clone(), geometry_path(label)] {
             if let Err(code) = guard.refuse("zvolrescue", "--emit-label", &path) {
-                return code;
+                return without_label(code);
             }
         }
         // Seal it for the size of the vdev on each member, the smallest of
@@ -1604,11 +1623,11 @@ pub fn run(
             Some(Ok(h)) => h,
             Some(Err(e)) => {
                 errln!("zvolrescue: {e}");
-                return exit::USAGE;
+                return without_label(exit::USAGE);
             }
             None => {
                 errln!("zvolrescue: --emit-label needs the layout: --hints FILE");
-                return exit::USAGE;
+                return without_label(exit::USAGE);
             }
         };
         let bases = hints.bases.clone();
@@ -1667,7 +1686,7 @@ pub fn run(
                 Ok(h) => h,
                 Err(e) => {
                     errln!("zvolrescue: {e}");
-                    return exit::USAGE;
+                    return without_label(exit::USAGE);
                 }
             }
         };
@@ -1679,7 +1698,7 @@ pub fn run(
             ),
             Err(e) => {
                 errln!("zvolrescue: {e}");
-                return exit::USAGE;
+                return without_label(exit::USAGE);
             }
         }
     }
@@ -1696,8 +1715,7 @@ pub fn run(
     if let Some(medium) = zvol_common::report_medium(&open.ledger) {
         code = medium;
     }
-    let mut inputs = devices.to_vec();
-    inputs.extend(open.map_files());
+    let inputs = read();
     g.log_evidence_with_incidents(
         "zvolrescue",
         &json,

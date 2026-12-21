@@ -251,7 +251,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         Ok(x) => x,
         Err(e) => {
             errln!("zvolcarve: {e}");
-            return exit::USAGE;
+            return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
         }
     };
     let on_error = if opts.strict {
@@ -289,7 +289,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         Ok(r) => r,
         Err(e) => {
             errln!("zvolcarve: {}: {e}", c.id);
-            return exit::UNRECOVERABLE;
+            return zvol_common::end_early(g, "zvolcarve", spec, exit::UNRECOVERABLE);
         }
     };
     if let Some(e) = saver.unflushed() {

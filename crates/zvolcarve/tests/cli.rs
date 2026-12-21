@@ -2607,3 +2607,41 @@ fn like_takes_what_a_sibling_knows_of_the_lost_volume() {
     );
     assert!(!err.contains("I/O error"), "{err}");
 }
+
+/// A run whose workspace file cannot be written has read the evidence
+/// all the same, and is on the record as one that failed; what an
+/// earlier run left there is as it was. It ended 1 with nothing in the
+/// evidence log, and a disk that filled up on the way left half an index
+/// over the whole one.
+#[test]
+fn a_workspace_that_cannot_be_written_is_on_the_record_and_left_whole() {
+    let dir = scratch("ws-unwritten");
+    let m = carved_members(&dir, 0x4263, "u");
+    let ws = dir.join("ws").to_string_lossy().into_owned();
+    let window = ["--compressed", "none", "-o", &ws, &m[0], &m[1]];
+    for (cmd, file) in [
+        ("scan", "candidates.json"),
+        ("roots", "roots.json"),
+        ("zeropoint", "zeropoint.json"),
+    ] {
+        let args = [&["-q", cmd][..], &window[..]].concat();
+        let (code, _, err) = run(&args);
+        let path = dir.join("ws").join(file);
+        let before = std::fs::read(&path).unwrap_or_else(|e| panic!("{file}: {e}: {err}"));
+        assert!(code == 0 || code == 3, "{cmd}: {err}");
+
+        // Something in the way of the name it is written under first.
+        let tmp = dir.join("ws").join(format!("{file}.tmp"));
+        std::fs::create_dir(&tmp).unwrap();
+        std::fs::write(tmp.join("held"), b"").unwrap();
+        let log = dir.join(format!("{cmd}.jsonl"));
+        let logged = [&["--evidence-log", log.to_str().unwrap()][..], &args[..]].concat();
+        let (code, _, err) = run(&logged);
+        assert_eq!(code, 1, "{cmd}: {err}");
+        assert!(err.contains(file), "{cmd}: {err}");
+        let record = json(std::fs::read_to_string(&log).unwrap().trim());
+        assert_eq!(record["status"], 1, "{cmd}: {record}");
+        assert!(std::fs::read(&path).unwrap() == before, "{cmd}: {file}");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+}

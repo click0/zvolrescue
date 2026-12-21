@@ -40,6 +40,10 @@ worst of it runs that left something behind and ended 0.
   not last, so that a size no file can have, or more than the output's
   filesystem takes in one, is refused at once, as that file's error, and
   the run goes on.
+* **What a `zvolcarve` workspace holds is written whole or not at all**
+  — `candidates.json`, the scan's state, `roots.json`, `zeropoint.json`:
+  a disk that filled up left half an index over the one an earlier scan
+  had made.
 
 ### Fixed
 
@@ -86,6 +90,11 @@ worst of it runs that left something behind and ended 0.
   damaged**, and an older transaction group is tried, as for other
   damage. `zvolrescue dump` and `zvolfiles` said it was "not a volume",
   "not a filesystem", exit 1: the operator's mistake.
+* **Every run that has read the evidence is on the record.** `zvolcarve`
+  runs that failed after hours of reading — a workspace that could not
+  be written, a member that stopped reading, `--like` a dataset that is
+  not there — and `zvolrescue scan --emit-label` whose label was refused
+  left nothing in the evidence log.
 * **JSON on a terminal shows what is not seen.** A control character
   past the first 32 or an override of the reading direction in a name
   went out as itself in `-f json`, as it no longer did in the text; it

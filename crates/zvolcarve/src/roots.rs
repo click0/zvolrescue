@@ -297,14 +297,18 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     for (what, path) in [
         ("-o", opts.output.clone()),
         ("to write", opts.output.join(ROOTS)),
+        (
+            "to write",
+            zvol_common::resume::tmp_path(&opts.output.join(ROOTS)),
+        ),
     ] {
         if let Err(code) = guard.refuse("zvolcarve", what, &path) {
-            return code;
+            return zvol_common::end_early(g, "zvolcarve", spec, code);
         }
     }
     if let Err(e) = std::fs::create_dir_all(&opts.output) {
         errln!("zvolcarve: {}: {e}", opts.output.display());
-        return exit::USAGE;
+        return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
     }
 
     let scan_opts = ScanOptions {
@@ -338,7 +342,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             }
             Err(e) => {
                 errln!("zvolcarve: {}: {e}", members.paths[i].display());
-                return exit::UNRECOVERABLE;
+                return zvol_common::end_early(g, "zvolcarve", spec, exit::UNRECOVERABLE);
             }
         }
     }
@@ -535,9 +539,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             return exit::USAGE;
         }
     };
-    if let Err(e) = std::fs::write(&path, &json) {
+    if let Err(e) = zvol_common::resume::replace(&path, json.as_bytes()) {
         errln!("zvolcarve: {}: {e}", path.display());
-        return exit::USAGE;
+        return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
     }
 
     match g.format {

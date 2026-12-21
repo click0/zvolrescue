@@ -15,6 +15,7 @@ use zfs_read::dmu::ObjectReader;
 use zfs_read::zio::PoolReader;
 use zvol_common::evidence::FileRef;
 use zvol_common::members::{choose_pool, open_members};
+use zvol_common::resume::{replace, tmp_path};
 use zvol_common::{exit, Format, Global, PoolSpec, WriteGuard};
 use zvolrescue_io::BlockSource;
 
@@ -290,13 +291,13 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 Ok(v) => Some(v),
                 Err(e) => {
                     errln!("zvolcarve: --like {name}: {e}");
-                    return exit::USAGE;
+                    return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
                 }
             }
         }
         (Some(name), None) => {
             errln!("zvolcarve: --like {name}: no pool assembled from these members");
-            return exit::UNRECOVERABLE;
+            return zvol_common::end_early(g, "zvolcarve", spec, exit::UNRECOVERABLE);
         }
         (None, _) => None,
     };
@@ -401,15 +402,17 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     for (what, path) in [
         ("-o", opts.output.clone()),
         ("to write", opts.output.join(INDEX)),
+        ("to write", tmp_path(&opts.output.join(INDEX))),
         ("to write", opts.output.join(STATE)),
+        ("to write", tmp_path(&opts.output.join(STATE))),
     ] {
         if let Err(code) = guard.refuse("zvolcarve", what, &path) {
-            return code;
+            return zvol_common::end_early(g, "zvolcarve", spec, code);
         }
     }
     if let Err(e) = std::fs::create_dir_all(&opts.output) {
         errln!("zvolcarve: {}: {e}", opts.output.display());
-        return exit::USAGE;
+        return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
     }
 
     // What a resume goes on from. A state or an index that is there and
@@ -774,7 +777,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             }
             Err(e) => {
                 errln!("zvolcarve: {}: {e}", members.paths[i].display());
-                return exit::EVIDENCE;
+                return zvol_common::end_early(g, "zvolcarve", spec, exit::EVIDENCE);
             }
         };
         bytes_read += scan.bytes_read;
@@ -1066,12 +1069,25 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
 
     let json = serde_json::to_value(&index).expect("serialisable");
     let index_path = opts.output.join(INDEX);
-    if let Err(e) = std::fs::write(
-        &index_path,
-        serde_json::to_string_pretty(&index).expect("serialisable") + "\n",
-    ) {
-        errln!("zvolcarve: {}: {e}", index_path.display());
-        return exit::USAGE;
+    // Whole or not at all, both of them, and the end of the run on the
+    // record when it is not: a disk that filled up left half an index
+    // over the one an earlier scan had made, and a scan of hours with
+    // nothing in the evidence log.
+    let unwritten = |path: &std::path::Path, e: std::io::Error| {
+        errln!("zvolcarve: {}: {e}", path.display());
+        zvol_common::end_run(
+            g,
+            "zvolcarve",
+            &json,
+            exit::USAGE,
+            &members.inputs(),
+            Vec::new(),
+            &members.ledger,
+        )
+    };
+    let text = serde_json::to_string_pretty(&index).expect("serialisable") + "\n";
+    if let Err(e) = replace(&index_path, text.as_bytes()) {
+        return unwritten(&index_path, e);
     }
     if interrupt.load(Ordering::Relaxed) {
         errln!(
@@ -1091,12 +1107,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             Vec::new()
         },
     };
-    if let Err(e) = std::fs::write(
-        &state_path,
-        serde_json::to_string_pretty(&state).expect("serialisable") + "\n",
-    ) {
-        errln!("zvolcarve: {}: {e}", state_path.display());
-        return exit::USAGE;
+    let text = serde_json::to_string_pretty(&state).expect("serialisable") + "\n";
+    if let Err(e) = replace(&state_path, text.as_bytes()) {
+        return unwritten(&state_path, e);
     }
 
     match g.format {
