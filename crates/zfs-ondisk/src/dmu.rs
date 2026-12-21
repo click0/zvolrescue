@@ -393,6 +393,14 @@ impl ObjsetType {
         }
     }
 
+    /// Whether a dataset can be this: a filesystem, a volume, or the
+    /// `other` that `ztest` makes. The rest is damage — a dataset whose
+    /// object set says it is none of them is not a dataset of another
+    /// kind, and what it was is not known.
+    pub fn is_of_a_dataset(&self) -> bool {
+        matches!(self, ObjsetType::Zfs | ObjsetType::Zvol | ObjsetType::Other)
+    }
+
     /// What it is, in a sentence: "a filesystem", "a volume", "an object
     /// set of type other". `"is a {name}"` said "is a other".
     pub fn described(&self) -> String {

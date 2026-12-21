@@ -418,6 +418,11 @@ struct RunOut {
     /// Datasets under the tree that were skipped (not volumes) or failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<String>,
+    /// With `-r`, what of the dataset tree did not read, and the
+    /// datasets whose object set did not: volumes there may be that this
+    /// run has not extracted and cannot name (exit 4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<String>,
     /// Volumes the run a `-r --resume` took up had finished, which this
     /// one stopped before it reached: as that run recorded them, for
     /// the next `--resume` to check and keep.
@@ -443,6 +448,14 @@ fn dataset_reads(reader: &PoolReader<'_>, ds: &Dataset) -> Result<(), ReadError>
         Ok(_) | Err(ReadError::Encrypted) => {}
         Err(e) => return Err(e),
     }
+    // Damage, and passed over as damage is: it was "an object set of
+    // type unknown-…, not a volume", exit 1, as though the operator had
+    // named a dataset of another kind, and no older TXG was tried.
+    if ds.kind.is_some() {
+        if let Some(why) = kind_unread(ds) {
+            return Err(ReadError::Io(why));
+        }
+    }
     if ds.kind != Some(zfs_ondisk::dmu::ObjsetType::Zvol) {
         return Ok(());
     }
@@ -457,6 +470,24 @@ fn dataset_reads(reader: &PoolReader<'_>, ds: &Dataset) -> Result<(), ReadError>
         )));
     }
     Ok(())
+}
+
+/// Why what `ds` is — a volume, a filesystem — is not known, when it is
+/// not: its object set did not read, or says it is something no dataset
+/// is. A dataset with no object set at all (`$MOS`) is no such one.
+fn kind_unread(ds: &Dataset) -> Option<String> {
+    match ds.kind {
+        Some(kind) if kind.is_of_a_dataset() => None,
+        Some(kind) => Some(format!(
+            "{}: its object set says it is {}, which no dataset is",
+            ds.name,
+            kind.described()
+        )),
+        None if ds.unknown.contains(&"type") => {
+            Some(format!("{}: {}", ds.name, ds.warnings.join("; ")))
+        }
+        None => None,
+    }
 }
 
 /// The newest verified TXG that names `name` and at which it still
@@ -983,6 +1014,9 @@ fn print_text(out: &RunOut) {
     for s in &out.skipped {
         outln!("skipped: {s}");
     }
+    for s in &out.unread {
+        outln!("NOT READ (exit 4): {s}");
+    }
     if !out.finished_before.is_empty() {
         outln!(
             "{} volume(s) the run being resumed finished were not reached; --resume checks and keeps them",
@@ -1144,6 +1178,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 recursive: opts.recursive,
                 volumes: Vec::new(),
                 skipped: Vec::new(),
+                unread: Vec::new(),
                 finished_before: Vec::new(),
                 peak_rss_kib: zvol_common::peak_rss_kib(),
             };
@@ -1176,7 +1211,9 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         .map(|mos| zvol_common::members::say_before_removal(g.quiet, &mos, &pool, txg))
         .unwrap_or_default();
 
-    // Which datasets, and where each one goes.
+    // Which datasets, and where each one goes; and, with `-r`, what of
+    // the tree did not read.
+    let mut unread: Vec<String> = Vec::new();
     let targets: Vec<(&Dataset, PathBuf)> = if opts.recursive {
         // Nothing to extract is not a success: "0 volume(s) written",
         // exit 0, while the volumes were destroyed at this txg and an
@@ -1199,15 +1236,34 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                     })
             }
         };
+        // The part of the tree that did not read, and the datasets whose
+        // own object set did not. The first were nowhere — not in the
+        // summary, not in the manifest — and the second were "skipped:
+        // not a volume": a bulk run left volumes behind, and ended 0.
+        unread = tree.unread_below(root, snap.is_some());
+        unread.extend(
+            tree.datasets
+                .iter()
+                .filter(|d| under(d))
+                .filter_map(kind_unread),
+        );
         let any = tree
             .datasets
             .iter()
             .any(|d| under(d) && d.kind == Some(zfs_ondisk::dmu::ObjsetType::Zvol));
         if !any {
-            errln!(
-                "zvolrescue: no volume under {} at txg {txg}; `zvolrescue list --diff OLDER_TXG` names the volumes destroyed since, and --txg reads one where they are (exit 3)",
-                opts.dataset
-            );
+            if unread.is_empty() {
+                errln!(
+                    "zvolrescue: no volume under {} at txg {txg}; `zvolrescue list --diff OLDER_TXG` names the volumes destroyed since, and --txg reads one where they are (exit 3)",
+                    opts.dataset
+                );
+            } else {
+                errln!(
+                    "zvolrescue: no volume under {} at txg {txg} that can be named: the dataset tree does not read whole there ({}); an older TXG may: --txg (exit 3)",
+                    opts.dataset,
+                    unread.join("; ")
+                );
+            }
             return zvol_common::end_early(g, "zvolrescue", spec, exit::UNRECOVERABLE);
         }
         if let Err(e) = std::fs::create_dir_all(&opts.output) {
@@ -1321,6 +1377,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         recursive: opts.recursive,
         volumes: Vec::new(),
         skipped: Vec::new(),
+        unread,
         finished_before: Vec::new(),
         peak_rss_kib: None,
     };
@@ -1335,6 +1392,19 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             "zvolrescue: {}: read at txg {txg}; txg {} did not read and was passed over, so what is extracted may be older than the pool's newest state (exit 4)",
             opts.dataset,
             newest.txg
+        );
+        code = exit::PARTIAL;
+    }
+    // What of the tree did not read is said before the volumes that did
+    // are extracted, and the run does not end 0 over them.
+    if !out.unread.is_empty() {
+        for why in &out.unread {
+            errln!("zvolrescue: not read at txg {txg}: {why}");
+        }
+        errln!(
+            "zvolrescue: {} part(s) of the dataset tree under {} did not read: volumes there are not among those extracted (exit 4). An older TXG may name them: --txg",
+            out.unread.len(),
+            opts.dataset
         );
         code = exit::PARTIAL;
     }
@@ -1384,7 +1454,10 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     };
     for (ds, output) in targets {
         if opts.recursive && ds.kind != Some(zfs_ondisk::dmu::ObjsetType::Zvol) {
-            out.skipped.push(format!("{}: not a volume", ds.name));
+            // One whose object set did not read is in `unread`.
+            if kind_unread(ds).is_none() {
+                out.skipped.push(format!("{}: not a volume", ds.name));
+            }
             continue;
         }
         left.retain(|l| *l != output);

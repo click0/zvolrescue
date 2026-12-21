@@ -11,8 +11,8 @@ use zfs_ondisk::label::{label_offsets, LABEL_SIZE, UBERBLOCK_RING_OFFSET, UBERBL
 use zfs_read::fixture::{
     build_sample_mos, checkpointed_members, configured_two_top_members, destroyed_zvol_members,
     lose_children_list, objset_reused_members, removed_since_members, removed_vdev_members,
-    roots_json, two_top_mirror_members, two_top_raidz_members, zero_uberblock_rings, zpl_members,
-    zvol_pattern, Alloc, Pool, SAMPLE_ZVOL_BLOCK0_OFFSET,
+    roots_json, two_top_mirror_members, two_top_raidz_members, two_volume_members,
+    zero_uberblock_rings, zpl_members, zvol_pattern, Alloc, Pool, SAMPLE_ZVOL_BLOCK0_OFFSET,
 };
 use zfs_read::hash::{Digests, Extra};
 use zvol_common::scratch::Scratch;
@@ -5096,4 +5096,118 @@ fn a_full_disk_under_the_messages_does_not_end_the_run() {
     let absent = ["-f", "json", "dump", "tank/none", &m[0], &m[1], "-o", out];
     let (code, recorded) = run_into(&absent, &log, full(), Stdio::null());
     assert_eq!((code, recorded), (3, vec![3]));
+}
+
+/// A bulk run over a dataset tree that reads in part extracts what it
+/// can name, says what did not read, and does not end 0. The volumes
+/// under a list of datasets that did not read were nowhere — not in the
+/// summary, not in the manifest — and a volume whose object set did not
+/// was "skipped: not a volume": a volume left behind, and exit 0.
+#[test]
+fn a_bulk_dump_that_cannot_name_every_volume_says_so() {
+    let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+    let (whole, objset_at) = two_volume_members(&mut pool, SIZE);
+    let bulk = |name: &str, members: &[Vec<u8>]| {
+        let dir = scratch(name);
+        let paths = write_members(&dir, members);
+        let out = dir.join("bulk");
+        let o = out.to_string_lossy().into_owned();
+        let args = ["-q", "dump", "-r", "tank", &paths[0], &paths[1], "-o", &o];
+        let (code, text, err) = run(&args);
+        let manifest = std::fs::read(out.join("manifest.json"))
+            .map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap())
+            .unwrap_or_default();
+        let has = |f: &str| out.join(f).exists();
+        let images = (has("tank_vm_disk0.img"), has("tank_disk1.img"));
+        (code, text, err, manifest, images)
+    };
+
+    let (code, text, err, manifest, images) = bulk("bulk-whole", &whole);
+    assert_eq!((code, images), (0, (true, true)), "{err}");
+    assert!(manifest.get("unread").is_none(), "{manifest}");
+    assert!(!text.contains("NOT READ"), "{text}");
+
+    // The list of what is under `tank/vm`: `disk0` cannot be named.
+    let mut part = whole.clone();
+    assert!(lose_children_list(&mut part, 100, "tank/vm") > 0);
+    let (code, text, err, manifest, images) = bulk("bulk-list-lost", &part);
+    assert_eq!((code, images), (4, (false, true)), "{err}");
+    let unread = manifest["unread"].as_array().expect("what did not read");
+    assert_eq!(unread.len(), 1, "{manifest}");
+    let why = unread[0].as_str().unwrap();
+    assert!(why.starts_with("tank/vm: children ZAP "), "{why}");
+    assert!(
+        text.contains(&format!("NOT READ (exit 4): {why}")),
+        "{text}"
+    );
+    assert!(err.contains(why) && err.contains("--txg"), "{err}");
+
+    // The object set of `disk1`: what it is cannot be told, and it is
+    // not "not a volume".
+    let mut part = whole.clone();
+    for m in &mut part {
+        m[objset_at as usize..][..512].fill(0xa5);
+    }
+    let (code, text, err, manifest, images) = bulk("bulk-objset-lost", &part);
+    assert_eq!((code, images), (4, (true, false)), "{err}");
+    let why = manifest["unread"][0].as_str().unwrap();
+    assert!(why.starts_with("tank/disk1: objset block: "), "{why}");
+    assert!(!text.contains("tank/disk1: not a volume"), "{text}");
+    assert!(text.contains("skipped: tank/vm: not a volume"), "{text}");
+
+    // Nothing left to name: not a pool whose volumes were destroyed.
+    let mut pool = Pool::mirror("tank", 0x4243, 12).txgs(&[(100, 1), (200, 2), (300, 3)]);
+    let mut members = objset_reused_members(&mut pool, SIZE).members;
+    assert!(lose_children_list(&mut members, 200, "tank/vm") > 0);
+    let dir = scratch("bulk-nothing-named");
+    let paths = write_members(&dir, &members);
+    let o = dir.join("bulk").to_string_lossy().into_owned();
+    let (code, _, err) = run(&[
+        "dump", "-r", "tank", "--txg", "200", &paths[0], &paths[1], "-o", &o,
+    ]);
+    assert_eq!(code, 3, "{err}");
+    assert!(
+        err.contains("the dataset tree does not read whole there (tank/vm: children ZAP "),
+        "{err}"
+    );
+}
+
+/// A dataset whose object set says it is something no dataset is, is
+/// damaged, and is passed over for an older transaction group as other
+/// damage is. It was "an object set of type unknown-…, not a volume",
+/// exit 1: a mistake of the operator's.
+#[test]
+fn an_object_set_of_no_known_type_is_damage() {
+    use zfs_read::fixture::{mutating, Site};
+    let dir = scratch("objset-type");
+    // The object sets are built filesystem first, then the volume's.
+    let change = move |site: Site, bytes: &mut [u8]| {
+        if matches!(site, Site::Block(_)) && bytes.len() >= 1024 {
+            let at = 704..712;
+            if bytes[at.clone()] == 3u64.to_le_bytes() && bytes[0] == 10 {
+                bytes[at].copy_from_slice(&0x5eedu64.to_le_bytes());
+            }
+        }
+    };
+    let members = mutating(change, plain_members);
+    let paths = write_members(&dir, &members);
+    let out = dir.join("x.img").to_string_lossy().into_owned();
+    let args = [
+        "-q",
+        "dump",
+        "tank/vm/disk0",
+        &paths[0],
+        &paths[1],
+        "-o",
+        &out,
+    ];
+    let (code, _, err) = run(&args);
+    assert_eq!(code, 3, "{err}");
+    assert!(
+        err.contains(
+            "its object set says it is an object set of type unknown-24301, which no dataset is"
+        ),
+        "{err}"
+    );
+    assert!(!Path::new(&out).exists());
 }

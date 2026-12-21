@@ -48,6 +48,14 @@ worst of it runs that left something behind and ended 0.
   no record. Messages that cannot be written are lost and nothing else
   is; a result that standard output cannot take is said on standard
   error, and a run that would have ended 0 ends 1.
+* **A bulk dump says what it could not name.** `dump -r` over a dataset
+  tree that reads in part extracted the volumes it could name and ended
+  0: those under a list of datasets that did not read were nowhere, not
+  in the summary and not in the manifest, and a volume whose own object
+  set did not read was "skipped: not a volume". What did not read is
+  named on standard error, in the summary, in the manifest and the
+  record (`unread`) and in the report `zvolreport` builds, and the run
+  ends 4, as `list` has over the same tree.
 * **A block of another size than the volume's stays out of the image.**
   Such a block is refused, since padded or cut to fit it is not the
   volume's; and then the salvage of blocks a member refused in part was
@@ -62,6 +70,10 @@ worst of it runs that left something behind and ended 0.
   image that was resumed it is no longer said to be "of the blocks
   read", which are those of the last run alone, and a `-r --resume` no
   longer takes such an image for one that is not the volume's.
+* **A dataset whose object set says it is something no dataset is, is
+  damaged**, and an older transaction group is tried, as for other
+  damage. `zvolrescue dump` and `zvolfiles` said it was "not a volume",
+  "not a filesystem", exit 1: the operator's mistake.
 * **JSON on a terminal shows what is not seen.** A control character
   past the first 32 or an override of the reading direction in a name
   went out as itself in `-f json`, as it no longer did in the text; it

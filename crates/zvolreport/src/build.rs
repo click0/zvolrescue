@@ -592,6 +592,24 @@ pub fn assemble(records: &[(LogRef, Vec<Record>)], opts: &Options) -> Report {
                 r.argv.join(" ")
             ));
         }
+        // A bulk run over a dataset tree that read in part: the volumes
+        // under what did not are no row here, as they are no image
+        // there, and the report says that there may be some. Of a report
+        // of format 1, as above.
+        for why in r
+            .result
+            .get("unread")
+            .and_then(serde_json::Value::as_array)
+            .filter(|_| r.tool == "zvolrescue" && opts.format >= 2)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            warnings.push(format!(
+                "{}: part of the dataset tree did not read ({}): volumes there are not among those extracted: {}",
+                r.tool,
+                why.as_str().unwrap_or("no reason recorded"),
+                r.argv.join(" ")
+            ));
+        }
         // Which run each row is of, where the format has a place for
         // it: the command just read, by its place among them. The rows
         // of this record only — every row looked at for each record
@@ -1771,6 +1789,25 @@ mod tests {
             ),
             "{:?}",
             r.warnings
+        );
+    }
+
+    /// A bulk dump over a tree that read in part has no row for the
+    /// volumes it could not name, and the report says there may be some.
+    #[test]
+    fn a_bulk_dump_that_could_not_name_every_volume_says_so() {
+        let mut d = dump(9, 0, false);
+        let said = |d: &serde_json::Value| {
+            assemble(&log(vec![record("zvolrescue", 11, 4, d.clone())]), &opts()).warnings
+        };
+        assert!(said(&d).iter().all(|w| !w.contains("dataset tree")));
+        d["unread"] = serde_json::json!(["tank/vm: children ZAP 7: every copy failed"]);
+        assert!(
+            said(&d).iter().any(|w| w.starts_with(
+                "zvolrescue: part of the dataset tree did not read (tank/vm: children ZAP 7: every copy failed): volumes there are not among those extracted: "
+            )),
+            "{:?}",
+            said(&d)
         );
     }
 

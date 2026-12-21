@@ -633,6 +633,12 @@ which has one, as
 makes them;
 .Ar dataset Ns @ Ns Ar snap
 itself has to be there.
+Where part of the dataset tree does not read, or a dataset's own object
+set does not, there may be volumes the run cannot name: those it can are
+extracted, what did not read is named on standard error, in the summary
+and in the manifest
+.Pq Li unread ,
+and the exit status is 4.
 With
 .Fl -resume ,
 an image the run being resumed finished is kept, not extracted again,
@@ -710,8 +716,10 @@ written as zeros and counted, or
 aborted at the first one.
 Or
 .Cm list
-could not read part of the dataset tree: what it lists is not all
-there is.
+or
+.Cm dump Fl r
+could not read part of the dataset tree: what it lists or extracts is
+not all there is.
 Or, without
 .Fl -txg ,
 a newer TXG did not read and was passed over for an older one:

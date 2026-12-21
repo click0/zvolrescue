@@ -437,6 +437,41 @@ impl DatasetTree {
         )
     }
 
+    /// What did not read of the tree at `root` and below it, in the
+    /// walk's words: a run over every dataset there has not come to the
+    /// ones these held. The lists of snapshots count only with
+    /// `snapshots`, for a run over those.
+    pub fn unread_below(&self, root: &str, snapshots: bool) -> Vec<String> {
+        let below = |name: &str| {
+            name.strip_prefix(root)
+                .is_some_and(|r| r.is_empty() || r.starts_with(['/', '@']))
+        };
+        let mut out: Vec<String> = Vec::new();
+        for (part, what) in &self.unread {
+            let of_snapshots = *what == Unread::Snapshots || part.contains('@');
+            if !below(part) || (of_snapshots && !snapshots) {
+                continue;
+            }
+            let prefix = format!("{part}: ");
+            let mut said = self
+                .errors
+                .iter()
+                .filter(|e| e.starts_with(&prefix))
+                .peekable();
+            if said.peek().is_none() {
+                out.push(format!(
+                    "{part}: that part of the dataset tree did not read"
+                ));
+            }
+            for e in said {
+                if !out.contains(e) {
+                    out.push(e.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// The error the walk met at the root of the tree, when nothing of
     /// it read: no dataset at all, the pool's own among them. Such a
     /// tree is not a pool with no datasets.

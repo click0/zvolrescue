@@ -350,6 +350,20 @@ pub fn with_dataset<T>(
         // A dataset of another kind is the wrong command, not damage: it
         // was tried at every txg as "I/O error: … is a volume", and the
         // run ended "in none of the 3 transaction group(s) read", exit 3.
+        // One whose object set says it is something no dataset is, is
+        // damage, and an older transaction group may have it whole.
+        if let Some(kind) = ds.kind.filter(|k| !k.is_of_a_dataset()) {
+            pass(
+                c.ub.txg,
+                format!(
+                    "{name} at txg {}: its object set says it is {}, which no dataset is",
+                    c.ub.txg,
+                    kind.described()
+                ),
+                true,
+            );
+            continue;
+        }
         if let Some(kind) = ds.kind.filter(|k| *k != zfs_ondisk::dmu::ObjsetType::Zfs) {
             errln!(
                 "zvolfiles: {name} is {}, not a filesystem{}",

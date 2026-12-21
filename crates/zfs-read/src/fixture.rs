@@ -513,6 +513,11 @@ pub struct Alloc {
     /// another than `disk0`. A name is whatever the pool says: one
     /// written by something other than ZFS may hold an escape sequence.
     pub volume_name: Option<&'static str>,
+    /// A second volume, `tank/disk1`, beside the filesystem the sample
+    /// volume is under: the same bytes, an object set block of its own.
+    pub sibling: bool,
+    /// The pointer to that block, once the builder has put it.
+    pub sibling_objset: Option<[u8; blkptr::SIZE]>,
     /// The MOS's `features_for_read`: each read-incompatible feature
     /// with the count of what holds it active. Empty, the object
     /// directory names no such ZAP, as the sample has always been.
@@ -680,6 +685,8 @@ impl Alloc {
             log_left: None,
             log_chain: false,
             volume_name: None,
+            sibling: false,
+            sibling_objset: None,
             mos_features: Vec::new(),
             passphrase: None,
         }
@@ -1506,7 +1513,15 @@ pub fn build_sample_mos_variant(
     }
     put(2, dir_obj(3, 4, 0));
     put(3, ds_obj(&dataset_phys(2, 0, &os_fs, 4, 0xa1, 0)));
-    put(4, zap_obj(a, m, &[("vm", 5), ("$MOS", 9)]));
+    let mut top = vec![("vm", 5), ("$MOS", 9)];
+    if a.sibling {
+        let os = a.put_objset(m, &objset(&zvol_meta, 3), zvol_objects, 100);
+        a.sibling_objset = Some(os);
+        top.push(("disk1", 20));
+        put(20, dir_obj(21, 0, 2));
+        put(21, ds_obj(&dataset_phys(20, 0, &os, 31, 0xa5, 0)));
+    }
+    put(4, zap_obj(a, m, &top));
     put(5, dir_obj(6, 7, 2));
     put(6, ds_obj(&dataset_phys(5, 0, &os_fs, 20, 0xa2, 0)));
     put(9, dir_obj(0, 0, 2));
@@ -2277,6 +2292,22 @@ pub fn lose_children_list(members: &mut [Vec<u8>], txg: u64, name: &str) -> usiz
         }
     }
     offsets.len()
+}
+
+/// A pool of two volumes, `tank/vm/disk0` and `tank/disk1` beside the
+/// filesystem the first is under, on two members; and where on them the
+/// object set block of the second is.
+pub fn two_volume_members(pool: &mut Pool, size: u64) -> (Vec<Vec<u8>>, u64) {
+    let mut members = vec![vec![0u8; size as usize]; 2];
+    let mut a = Alloc::new(0x20_0000);
+    a.sibling = true;
+    build_sample_mos(pool, &mut members, &mut a);
+    for (i, m) in members.iter_mut().enumerate() {
+        pool.write_labels(i, m);
+    }
+    let os = a.sibling_objset.expect("the second volume was built");
+    let bp = blkptr::BlkPtr::parse(&os, Endian::Little).expect("a pointer the builder made");
+    (members, blkptr::LABEL_START_SIZE + bp.dva[0].offset)
 }
 
 /// [`destroyed_zvol_members`] with `tank/vm/disk0` deduplicated (SPEC
