@@ -1,6 +1,6 @@
 # zvolrescue — Technical Specification (ТЗ)
 
-**Status:** living document, revised 2026-12-04 (tool at v0.9.20) · **Owner:** Vladyslav V. Prodan
+**Status:** living document, revised 2026-12-22 (tool at v0.9.21) · **Owner:** Vladyslav V. Prodan
 
 **Ukrainian version:** [SPEC.uk.md](SPEC.uk.md) · **Companion tools:** [COMPANIONS.md](COMPANIONS.md)
 
@@ -749,6 +749,10 @@ twenty-two published pools: one of gang blocks on a single raidz2
 found that, and with it came a raidz3 beside a dRAID of double parity
 in two builds, the second with its distributed spare at work, and
 pools OpenZFS 2.1 and 2.2 themselves made.
+`v0.9.21` ends every run with the status it earned, whoever reads what
+it prints (§7); a bulk `dump -r` names what of the dataset tree did not
+read, and ends 4 over it (F-31); and the programs themselves are run
+over the damaged pools the fuzzer keeps (§9).
 `1.0.0` is the full release, and waits for what no CI can supply: three real-world incidents with
 documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents)
 says what counts as one, what its record holds and how one is taken

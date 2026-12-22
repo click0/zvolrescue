@@ -13,13 +13,18 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
-## Unreleased
+## v0.9.21 — 2026-12-22
 
-**A run ends with the status it earned.** A bug hunt with no report
-behind it: the programs were run whole over the pools the fuzzer had
-kept, cut off from their readers and out of disk, stopped at every
-block, and the lines no test runs were read. What it found is below, the
-worst of it runs that left something behind and ended 0.
+**A run ends with the status it earned.** v0.9.20 could leave something
+behind and end 0. `zvolrescue dump … 2>&1 | head`, or `less` quit part
+way down, cut the extraction off where it stood — 24 KiB of a 32 MiB
+image — with exit 0 and nothing in the evidence log; `dump -r` left out,
+without a word, the volumes under a part of the dataset tree that did
+not read; and a block of another size than the volume's was refused and
+then written into the image as read. All three were found by a search
+for faults that no report was behind: the programs were run whole over
+the pools the fuzzer had kept, cut off from their readers and out of
+disk, stopped at every block, and the lines no test runs were read.
 
 ### Added
 
