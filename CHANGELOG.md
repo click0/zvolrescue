@@ -6,12 +6,28 @@ fix. Every 0.x release is validated against OpenZFS **userland** pools
 (`ztest` + `zdb`, no kernel) in CI; what was tried on real environments
 is logged in [docs/REALWORLD-TESTS.md](docs/REALWORLD-TESTS.md).
 
-`v0.2.0` through `v0.7.0` never got releases of their own. A tag here is
-made from the GitHub web interface, which can only tag the head of a
+`v0.2.0` through `v0.7.0` never got releases of their own. A tag was
+made from the GitHub web interface then, which can only tag the head of a
 branch, so a version overtaken before anyone tagged it stays a
 development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
+
+## Unreleased
+
+**A release is made by the workflow, tag and all.**
+
+### Changed
+
+* **`release.yml` sets the tag.** Run by hand with a tag that is not
+  there yet, it asks `packaging/release-check.sh` whether the commit may
+  be released — the version and the sections of both changelogs are the
+  tag's, the commit is on `main`, CI is green on it and so is the whole
+  check before a release, of which a run of parts does not count — sets
+  the tag, and starts itself again at it: what is built is the tag, and
+  the signature names it, as when a tag is pushed. `dry_run` stops
+  before the tag. Until now a tag was made by hand, and nothing held it
+  to the commit that was checked.
 
 ## v0.9.21 — 2026-12-22
 

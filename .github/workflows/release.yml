@@ -3,20 +3,43 @@ name: Release
 # Pushing a tag v* builds static binaries and publishes a GitHub release
 # (a pre-release when the tag has a suffix such as -alpha.1).
 #
-# It can also be run by hand for a tag that is already pushed. That is
-# how a release is re-cut: a tag carries the workflow as it was when the
-# tag was made, so a fix to this file only reaches a tag pushed after
-# it — but a manual run uses the file from the branch it is started on.
-# Delete the release (the tag can stay), then run this workflow from
-# `main` with the tag as its input.
+# It can also be run by hand:
+#
+# * With a tag that does not exist yet, it makes the release. The commit
+#   is checked (packaging/release-check.sh: the version, the changelogs,
+#   CI and the full check green on it), the tag is set on it, and this
+#   workflow is started again at the tag, as a pushed tag starts it: what
+#   is built is the tag, and the signature names it. `dry_run` stops
+#   before the tag.
+# * With a tag that is already there, it cuts the release again: a tag
+#   carries the workflow as it was when the tag was made, so a fix to
+#   this file only reaches a tag made after it — but a manual run uses
+#   the file from the branch it is started on. Delete the release (the
+#   tag can stay), then run this workflow from `main` with the tag as its
+#   input.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and release, e.g. v0.2.0"
+        description: "Tag to release, e.g. v0.2.0; set here when it does not exist yet"
         required: true
+      target:
+        description: "Commit or branch to set a new tag on (default: main)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Only check: no tag, no build, no release"
+        type: boolean
+        required: false
+        default: false
+
+# One run at a time for a tag: the one this workflow starts at a tag it
+# has set waits for the run that set it to end.
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -31,8 +54,67 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  # `build` is what the rest goes by: true where the tag is there — pushed,
+  # or given to be cut again. Where it is new it is set here, last, and the
+  # run started at it does the rest; this one ends. The job runs for a
+  # pushed tag too and does nothing: skipped, it would have every job that
+  # follows from it skipped as well.
+  tag:
+    name: The tag, checked and set when it is new
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag
+      actions: write # the runs of CI, read; the run at the tag, started
+    outputs:
+      build: ${{ steps.tag.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # every tag, and whether the commit is on main
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event.inputs.target }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if there=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}"); then
+            echo "$TAG is there, at $there"
+            if [ "$DRY_RUN" = true ]; then
+              echo "a dry run: nothing is built"
+            else
+              echo "build=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          target=${TARGET:-main}
+          sha=$(git rev-parse -q --verify "refs/remotes/origin/$target^{commit}" ||
+                git rev-parse -q --verify "$target^{commit}") ||
+            { echo "::error::$target is neither a branch nor a commit here"; exit 1; }
+          packaging/release-check.sh "$TAG" "$sha" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = true ]; then
+            echo "a dry run: $TAG is not set"
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$sha" \
+            --jq '.ref + " set at " + .object.sha'
+          # A tag set with the workflow's own token starts nothing, and a
+          # run dispatched with it does. The tag may take a moment to be
+          # seen.
+          for i in 1 2 3 4 5 6; do
+            if gh workflow run release.yml --ref "$TAG" -f "tag=$TAG"; then
+              echo "started at $TAG: the build, the signature and the release"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$TAG is set, and the run at it could not be started: Actions → Release → Run workflow, from the tag, with $TAG as the input"
+          exit 1
+
   linux:
     name: Linux static (musl)
+    needs: tag
+    if: needs.tag.outputs.build == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -68,6 +150,8 @@ jobs:
 
   freebsd:
     name: FreeBSD amd64
+    needs: tag
+    if: needs.tag.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

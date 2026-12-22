@@ -1,9 +1,10 @@
 # Releasing
 
-**The tag lands on the head of `main`.** Tags here are made from the
-GitHub web interface, which cannot tag an arbitrary commit — it tags a
-branch, and takes its head. So the release is whatever `main` is at the
-moment of tagging, and everything below follows from that:
+**The tag lands on the head of `main`.** The release workflow sets it
+there, on the commit that was checked, and it can be set from the web
+interface, which cannot tag an arbitrary commit — it tags a branch, and
+takes its head. So the release is whatever `main` is at the moment of
+tagging, and everything below follows from that:
 
 * The version bump and the closed `## vX.Y.Z` section must be in the
   **last commit before the tag**, not in some earlier one.
@@ -58,29 +59,45 @@ moment of tagging, and everything below follows from that:
    volume in it that can be lost. The project has no such pool, and a
    release is when that is said again; the release's notes say it too,
    from the same line.
-3. Tag. From the web: **Releases → Draft a new release → Choose a tag →**
-   type `vX.Y.Z` **→ Create new tag on publish**, target `main`, then
-   publish — the tag is created on `main`'s head and the release workflow
-   takes it from there. From a checkout, the same thing explicitly:
+3. Start the release: **Actions → Release → Run workflow** from `main`,
+   with the new tag, `vX.Y.Z`, as the input — or
 
    ```sh
-   git tag -a vX.Y.Z -m "zvolrescue vX.Y.Z"
-   git push origin vX.Y.Z
+   gh api -X POST repos/click0/zvolrescue/actions/workflows/release.yml/dispatches \
+     -f ref=main -f 'inputs[tag]=vX.Y.Z' -f 'inputs[dry_run]=true'
    ```
 
-   The tag is `vX.Y.Z` — no dot after the `v`, which is what the release
-   is named and linked by.
+   first, which checks and sets nothing, and then the same without
+   `dry_run`. The workflow asks `packaging/release-check.sh` whether the
+   commit may be released: the version and the sections of both
+   changelogs are the tag's, the commit is on `main`, CI is green on it,
+   and so is the *whole* check of step 2 — a run of parts of it does not
+   count. Any reason against is printed and stops it. Then it sets the
+   tag, and starts itself again at the tag, which is the run that builds,
+   signs and publishes. `target` names another commit of `main` than its
+   head, for when something has landed since the check.
 
-   A mistyped tag (`v.X.Y.Z`, `VX.Y.Z`) still releases the right version:
+   Whoever makes the release decides that there is one: a session working
+   on this repository starts the workflow when it is told to release, and
+   not before.
+
+   The tag can still be set by hand, and does the same: from the web,
+   **Releases → Draft a new release → Choose a tag →** type `vX.Y.Z` **→
+   Create new tag on publish**, target `main`, then publish; or from a
+   checkout, `git tag -a vX.Y.Z -m "zvolrescue vX.Y.Z"` and `git push
+   origin vX.Y.Z`. Nothing is checked then: the tag is there.
+
+   The tag is `vX.Y.Z` — no dot after the `v`, which is what the release
+   is named and linked by. The workflow sets no other. A mistyped tag
+   set by hand (`v.X.Y.Z`, `VX.Y.Z`) still releases the right version:
    the workflow normalises it for the file names and the CHANGELOG
    lookup, and warns in the job log. What it cannot fix is the tag in the
    URLs — the release page then links to a tag that does not exist. Fix
-   it by deleting the tag and the release and tagging again:
+   it by deleting the tag and the release and releasing again:
 
    ```sh
-   git tag -d v.X.Y.Z && git push origin :refs/tags/v.X.Y.Z
+   git push origin :refs/tags/v.X.Y.Z
    # delete the release on GitHub (Releases → Edit → Delete)
-   git tag -a vX.Y.Z <commit> -m "zvolrescue vX.Y.Z" && git push origin vX.Y.Z
    ```
 
 4. Do not create the release page by hand. The workflow creates the
