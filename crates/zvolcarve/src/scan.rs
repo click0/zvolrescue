@@ -1,6 +1,7 @@
 //! `zvolcarve scan` — read the members through and record what could be
 //! a volume (C-01, C-04, C-05, C-08, C-13…C-18).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -628,7 +629,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                     g,
                     c.offset.saturating_sub(base_of(c.device)),
                     c.slot,
-                    c.dnode_hex.clone(),
+                    print_of_listed(c),
                 ))
                 .or_insert(c.device);
         }
@@ -644,7 +645,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     let mut by_bytes: std::collections::HashMap<String, usize> = candidates
         .iter()
         .enumerate()
-        .map(|(n, c)| (c.dnode_hex.clone(), n))
+        .map(|(n, c)| (print_of_listed(c), n))
         .collect();
     // A member no label, uberblock or hint places is read from byte 0,
     // and a compressed block is looked for every 2^ashift bytes from
@@ -862,13 +863,14 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 cut_at = Some([hit.offset, hit.slot]);
                 break;
             }
-            let hex = to_hex(&dnode_bytes(&hit.dnode));
+            let bytes = dnode_bytes(&hit.dnode);
+            let print = print_of(&bytes);
             if let Some(g) = groups[i] {
                 let key = (
                     g,
                     hit.offset.saturating_sub(base_of(i)),
                     hit.slot,
-                    hex.clone(),
+                    print.clone(),
                 );
                 match seen_in_mirror.get(&key) {
                     // The other side of the mirror: one candidate.
@@ -885,7 +887,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 }
             }
             let named = name_from_datasets(&owners, hit);
-            if let Some(&first) = by_bytes.get(&hex) {
+            if let Some(&first) = by_bytes.get(&print) {
                 let c = &mut candidates[first];
                 let here = (hit.device, hit.offset, hit.slot);
                 let known = (c.device, c.offset, c.slot) == here
@@ -932,7 +934,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                         g,
                         hit.offset.saturating_sub(base_of(i)),
                         hit.slot,
-                        hex,
+                        print,
                     ));
                 }
                 break;
@@ -949,7 +951,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 })
                 .unwrap_or_default();
             let id = format!("c{:04}", candidates.len() + 1);
-            by_bytes.insert(hex.clone(), candidates.len());
+            by_bytes.insert(print, candidates.len());
             candidates.push(Candidate {
                 id,
                 device: hit.device,
@@ -984,7 +986,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                 dataset_name: None,
                 dataset_volsize: None,
                 dataset_last_txg: None,
-                dnode_hex: hex,
+                dnode_hex: to_hex(&bytes),
                 copies: Vec::new(),
             });
         }
@@ -1067,7 +1069,16 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         candidates,
     };
 
-    let json = serde_json::to_value(&index).expect("serialisable");
+    // The index as one value is several times the index, and it is
+    // only the evidence record and `-f json` that take it as one: a run
+    // with neither holds no second copy. A scan of a pool in use — a
+    // candidate for every file it ever held — was most of a gigabyte
+    // for every forty thousand of them.
+    let json = if g.evidence_log.is_some() || matches!(g.format, Format::Json) {
+        serde_json::to_value(&index).expect("serialisable")
+    } else {
+        serde_json::Value::Null
+    };
     let index_path = opts.output.join(INDEX);
     // Whole or not at all, both of them, and the end of the run on the
     // record when it is not: a disk that filled up left half an index
@@ -1085,8 +1096,13 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             &members.ledger,
         )
     };
-    let text = serde_json::to_string_pretty(&index).expect("serialisable") + "\n";
-    if let Err(e) = replace(&index_path, text.as_bytes()) {
+    // Written as it is made: the text of it whole, beside the index it
+    // is the text of, was the index held twice.
+    let written = zvol_common::resume::replace_with(&index_path, |file| {
+        serde_json::to_writer_pretty(&mut *file, &index)?;
+        file.write_all(b"\n")
+    });
+    if let Err(e) = written {
         return unwritten(&index_path, e);
     }
     if interrupt.load(Ordering::Relaxed) {
@@ -1230,6 +1246,27 @@ fn state_fits(state: &State, members: &zvol_common::members::Members) -> Result<
 }
 
 /// The dnode's own bytes, as the index stores them.
+/// What stands for a dnode's bytes where two are asked whether they are
+/// the same: their SHA-256.
+///
+/// A dnode is met in every copy of its block and on every side of a
+/// mirror, and each place it was met is remembered, so that a resume
+/// lists none of them twice. Remembered by the bytes themselves — in
+/// hex, a kilobyte for a plain dnode and thirty for a large one — that
+/// was a third of what a scan held.
+fn print_of(bytes: &[u8]) -> String {
+    zvol_common::evidence::sha256_hex(bytes)
+}
+
+/// [`print_of`] the dnode of a candidate an earlier run listed. A
+/// record whose dnode is not hex is the dnode of nothing met here.
+fn print_of_listed(c: &Candidate) -> String {
+    match c.dnode_bytes() {
+        Ok(bytes) => print_of(&bytes),
+        Err(_) => format!("not a dnode: {}", c.dnode_hex),
+    }
+}
+
 fn dnode_bytes(d: &DnodePhys) -> Vec<u8> {
     zfs_ondisk::dmu::encode::DnodeSpec {
         object_type: d.object_type,
@@ -1413,7 +1450,31 @@ fn name_from_datasets(
 /// it bounds a guess about the size, and `dump` still verifies every
 /// block it writes.
 fn contents_of(obj: &ObjectReader<'_, '_>) -> Vec<ContentsOut> {
-    let read = |at: u64, len: usize| -> Option<Vec<u8>> { obj.read_range(at, len).ok() };
+    // Each block once. The formats asked about keep what says so within
+    // a few sectors of each other, and every one of the dozen reads
+    // fetched its block again, verified it again and decompressed it
+    // again: a block of 128 KiB a dozen times over for every candidate,
+    // which was half of what a scan of a pool in use took.
+    let held: RefCell<BTreeMap<u64, Option<Vec<u8>>>> = RefCell::new(BTreeMap::new());
+    let bs = obj.dnode().datablksz();
+    let read = |at: u64, len: usize| -> Option<Vec<u8>> {
+        let end = at.checked_add(len as u64).filter(|_| bs != 0)?;
+        let mut out = Vec::with_capacity(len);
+        let mut pos = at;
+        while pos < end {
+            let blkid = pos / bs;
+            let within = (pos % bs) as usize;
+            let take = (bs - within as u64).min(end - pos) as usize;
+            let mut held = held.borrow_mut();
+            let block = held
+                .entry(blkid)
+                .or_insert_with(|| obj.read_blkid(blkid).ok())
+                .as_ref()?;
+            out.extend_from_slice(block.get(within..within + take)?);
+            pos += take as u64;
+        }
+        Some(out)
+    };
     zfs_ondisk::signature::identify(&read)
         .into_iter()
         .map(|f| ContentsOut {

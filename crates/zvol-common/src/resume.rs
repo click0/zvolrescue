@@ -339,6 +339,16 @@ pub fn write(
 /// file a resume goes by — a state, the manifest of a bulk run — is
 /// never left cut short by a run that died while writing it.
 pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_with(path, |file| file.write_all(bytes))
+}
+
+/// [`replace`], with what goes into the file written by `fill` as it is
+/// made: for a file large enough that its bytes should not be held
+/// whole beside what they were made from.
+pub fn replace_with(
+    path: &Path,
+    fill: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     // Whatever is at the temporary name goes first — a stale one from a
     // run that died, or a link — and the file is made new: `create`
@@ -354,9 +364,11 @@ pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(bytes)?;
-            f.sync_all()
+        .and_then(|f| {
+            let mut buffered = std::io::BufWriter::with_capacity(1 << 20, f);
+            fill(&mut buffered)?;
+            buffered.flush()?;
+            buffered.get_ref().sync_all()
         })
         .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {

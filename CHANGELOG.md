@@ -42,6 +42,22 @@ tag and all.
   the `free` count are smaller: zeros read as blocks were counted, five
   slots for every one an empty member has.
 
+* **`zvolcarve scan` reads a candidate's blocks once to say what it
+  holds.** Each of the dozen formats asked about (C-12) read its
+  superblock through the pool, and each read fetched its block again,
+  verified it again and decompressed it again — a block of 128 KiB a
+  dozen times over for every candidate. One 96 MiB member of the
+  `ashift=9` pool: 20.6 s to 5.6 s, with the candidates it did not find
+  before.
+
+* **`zvolcarve scan` holds less.** It kept the bytes of every dnode it
+  met, in hex, once for each place it met it — so that a resume lists
+  none twice — and they are told apart by their SHA-256 now; the index
+  is written as it is made, not as one text held beside it; and it is
+  held a second time as one value only for what takes it so, the
+  evidence record and `-f json`. The same member: 387 MiB to 252 MiB,
+  the index byte for byte what it was.
+
 * **lzjb is read eight literals at a time.** What it reads is what it
   read: held, in the tests, to streams OpenZFS's own `lzjb.c` wrote and
   to the reading a byte at a time it replaces, over twenty thousand
