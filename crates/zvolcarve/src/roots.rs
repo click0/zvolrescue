@@ -411,14 +411,13 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     let mut named: std::collections::BTreeMap<(String, u64), NamedOut> =
         std::collections::BTreeMap::new();
     for ((r, also_on), copies) in found.iter().zip(also_on).zip(copies) {
-        let birth = r
-            .objset
-            .meta_dnode
-            .blkptr
-            .iter()
-            .map(|b| b.birth)
-            .max()
-            .unwrap_or(0);
+        // The transaction group as the programs that read at it take
+        // it: of the pointers that lead somewhere. Taken here over the
+        // holes as well, one bit wrong in a pointer that leads nowhere
+        // was a header of a group that never was — the newest of them
+        // all — which the others, reading it again, did not find, and
+        // refused the file with every header in it.
+        let birth = zfs_read::pool::CarvedRoot::txg_of(&r.objset);
         let mut row = RootOut {
             id: 0,
             member: members.paths[r.device].display().to_string(),

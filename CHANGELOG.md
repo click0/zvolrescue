@@ -116,6 +116,18 @@ tag and all.
   taken: a scan told to stop after ten hits named its candidates by ten
   datasets.
 
+* **One bit wrong in one header, and `--roots` took none of them.** A
+  header's transaction group is that of its pointers that lead
+  somewhere. `zvolcarve roots` took it over the holes as well, so a
+  header with one bit wrong in the birth of a pointer it does not use —
+  what a header on a damaged disk has — was of a group that never was:
+  listed as the newest of all, at txg 36028797018963968. `zvolrescue`,
+  `zvolfiles` and `zvoltimeline` read each header again, found another
+  group there, and refused the file, with every header in it, as "not of
+  these members as they are now" (exit 1) — on the members it had just
+  been made from. Found by damaging pools `ztest` made, at random, and
+  running every command over them. Both take it the one way now.
+
 ## v0.9.21 — 2026-12-22
 
 **A run ends with the status it earned.** v0.9.20 could leave something

@@ -2614,6 +2614,104 @@ fn what_roots_finds_is_what_a_pool_with_no_uberblock_is_read_by() {
     assert_eq!(code, 5, "{err}");
 }
 
+/// A header's transaction group is that of its pointers that lead
+/// somewhere, for `roots` as for the programs that read at what it
+/// found. `roots` took it over the holes too: one bit wrong in a
+/// pointer that leads nowhere — which is what a header on a damaged
+/// disk has — made it a header of a group that never was, the newest of
+/// all; the others read it again, found another group there, and
+/// refused the file with every header in it as "not of these members"
+/// (exit 1), on the members it was made from.
+#[test]
+fn a_header_is_of_the_group_its_pointers_lead_to() {
+    use zfs_read::fixture::zero_uberblock_rings;
+    let dir = scratch("roots-hole-birth");
+    let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+    let mut images: Vec<Vec<u8>> = (0..2).map(|_| vec![0u8; SIZE as usize]).collect();
+    let mut alloc = Alloc::new(0x20_0000);
+    build_sample_mos(&mut pool, &mut images, &mut alloc);
+    for (i, img) in images.iter_mut().enumerate() {
+        pool.write_labels(i, img);
+        zero_uberblock_rings(img);
+    }
+    let write = |images: &[Vec<u8>], name: &str| -> Vec<String> {
+        images
+            .iter()
+            .enumerate()
+            .map(|(i, img)| {
+                let p = dir.join(format!("{name}{i}.img"));
+                std::fs::write(&p, img).expect("write member");
+                p.to_string_lossy().into_owned()
+            })
+            .collect()
+    };
+    let roots = |m: &[String], ws: &str| {
+        let (code, _, err) = run(&[
+            "-q",
+            "roots",
+            &m[0],
+            &m[1],
+            "-o",
+            ws,
+            "--compressed",
+            "none",
+        ]);
+        assert_eq!(code, 0, "{err}");
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(Path::new(ws).join("roots.json")).unwrap())
+                .unwrap();
+        doc
+    };
+    let m = write(&images, "sound");
+    let sound = roots(&m, &dir.join("sound").to_string_lossy());
+    let births = |doc: &serde_json::Value| -> Vec<u64> {
+        doc["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["birth"].as_u64().unwrap())
+            .collect()
+    };
+    assert!(!births(&sound).is_empty(), "{sound}");
+
+    // The birth of the meta-dnode's second pointer — a hole — set to a
+    // number no transaction group has, in every header that was found.
+    for r in sound["roots"].as_array().unwrap() {
+        let at = r["offset"].as_u64().unwrap() as usize;
+        for img in images.iter_mut() {
+            // The dnode has room for three pointers and no bonus: the
+            // second is there to be read, and is a hole.
+            assert!(img[at + 192..at + 448].iter().all(|b| *b == 0));
+            img[at + 3] = 3;
+            img[at + 272..at + 280].copy_from_slice(&(1u64 << 55).to_le_bytes());
+        }
+    }
+    let m = write(&images, "bit");
+    let found = dir.join("bit").to_string_lossy().into_owned();
+    let bit = roots(&m, &found);
+    assert_eq!(births(&bit), births(&sound), "{bit}");
+    assert_eq!(bit["newest"]["birth"], sound["newest"]["birth"], "{bit}");
+    // And the file is one the others take, on these members.
+    let (code, out, err) = run(&[
+        "-q",
+        "-f",
+        "json",
+        "scan",
+        &m[0],
+        &m[1],
+        "-o",
+        &dir.join("like").to_string_lossy(),
+        "--like",
+        "tank/vm/disk0",
+        "--compressed",
+        "none",
+        "--roots",
+        &found,
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(json(&out)["profile"]["volblocksize"], 8192, "{out}");
+}
+
 /// With no label left either, `roots` has no layout to walk a header by,
 /// and says so of each; the command it prints reads the pool at them
 /// with the layout a person gives, the member order searched where it
