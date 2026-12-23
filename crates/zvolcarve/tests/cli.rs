@@ -2263,6 +2263,150 @@ fn a_limited_scan_resumes_to_the_scan_in_one_pass() {
     }
 }
 
+/// A scan of a mirror that was stopped and resumed is the scan done in
+/// one pass (C-08, C-09). Stopped after the first side, it knew the
+/// candidates it had listed there and not the copies it had folded into
+/// them: met again on the other side, each of those was no duplicate of
+/// anything — a third place for the dnode, on the other member, and one
+/// more `ditto_copies` where one pass counts a `mirror_duplicates`. And
+/// a candidate is named by the dataset that points at it wherever on the
+/// member that dataset's dnode is: a resume knew only the ones it met
+/// itself, past where it took up, and the candidates it listed had no
+/// dataset — no name — where one pass gives them one.
+#[test]
+fn a_scan_of_a_mirror_resumed_is_the_scan_in_one_pass() {
+    let dir = scratch("mirror-resumed");
+    let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+    let mut sides = carved_zvol_members(&mut pool, SIZE);
+    // The volume's dnode a second time on each side, as the pool writes
+    // a block of dnodes twice, in space nothing else uses.
+    let copy = 12 << 20;
+    for side in sides.iter_mut() {
+        let plain = side
+            .chunks(512)
+            .position(|slot| slot[0] == ot::ZVOL && slot[1] == 17)
+            .expect("the volume's dnode")
+            * 512;
+        assert!(side[copy..copy + 512].iter().all(|b| *b == 0));
+        let dnode = side[plain..plain + 512].to_vec();
+        side[copy..copy + 512].copy_from_slice(&dnode);
+    }
+    // And once more on the second side alone, before anything else on
+    // it — what a side that was away for a while can hold. A run that
+    // takes so many hits from each side is then at different places on
+    // the two, as a run stopped by a signal is.
+    let early = 2 << 20;
+    assert!(sides[1][early..early + 512].iter().all(|b| *b == 0));
+    let dnode = sides[1][copy..copy + 512].to_vec();
+    sides[1][early..early + 512].copy_from_slice(&dnode);
+    let members: Vec<String> = sides
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let p = dir.join(format!("member{i}.img"));
+            std::fs::write(&p, m).expect("write member");
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    // What a scan says, but for the names it gives the candidates, which
+    // follow the order they were met in.
+    let said = |ws: &str| {
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(Path::new(ws).join("candidates.json")).unwrap())
+                .unwrap();
+        let place = |c: &serde_json::Value| {
+            (
+                c["device"].as_u64().unwrap(),
+                c["offset"].as_u64().unwrap(),
+                c["slot"].as_u64().unwrap(),
+            )
+        };
+        let mut candidates: Vec<_> = index["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let mut copies: Vec<_> = c["copies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(place)
+                    .collect();
+                copies.sort();
+                (
+                    place(c),
+                    copies,
+                    c["dataset_guid"].to_string(),
+                    c["dataset_creation_txg"].to_string(),
+                    c["score"].to_string(),
+                )
+            })
+            .collect();
+        candidates.sort();
+        (
+            candidates,
+            index["mirror_duplicates"].clone(),
+            index["ditto_copies"].clone(),
+            index["slots_examined"].clone(),
+            index["rejected"].clone(),
+            index["datasets_met"].clone(),
+        )
+    };
+    let one = dir.join("one").to_string_lossy().into_owned();
+    let (code, _, err) = run(&[
+        "-q",
+        "scan",
+        &members[0],
+        &members[1],
+        "-o",
+        &one,
+        "--dnode-type",
+        "any",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let want = said(&one);
+    // The fixture has what the two losses were of: a copy folded into a
+    // candidate, everything met a second time on the other side, and a
+    // candidate a dataset names.
+    assert!(want.0.iter().any(|c| !c.1.is_empty()), "{:?}", want.0);
+    assert!(want.1.as_u64().unwrap() > 2, "{}", want.1);
+    assert!(want.0.iter().any(|c| c.2 != "null"), "{:?}", want.0);
+
+    for limit in ["1", "2", "3", "5"] {
+        let parts = dir
+            .join(format!("parts{limit}"))
+            .to_string_lossy()
+            .into_owned();
+        let mut runs = 0;
+        loop {
+            let mut args = vec![
+                "-q",
+                "scan",
+                &members[0],
+                &members[1],
+                "-o",
+                &parts,
+                "--dnode-type",
+                "any",
+                "--max-hits",
+                limit,
+            ];
+            if runs > 0 {
+                args.push("--resume");
+            }
+            let (code, _, err) = run(&args);
+            runs += 1;
+            if code == 0 {
+                break;
+            }
+            assert_eq!(code, 6, "{err}");
+            assert!(runs < 200, "no progress after {runs} runs");
+        }
+        assert!(runs > 1, "--max-hits {limit} was reached");
+        assert_eq!(said(&parts), want, "--max-hits {limit}, {runs} run(s)");
+    }
+}
+
 /// A member that did not open is said, and the exit code says it too
 /// (2), as `zvolrescue` says it; a scan of the members that did was
 /// exit 0. A member given twice is searched once: every candidate on it

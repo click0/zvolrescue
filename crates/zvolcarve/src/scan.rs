@@ -21,8 +21,8 @@ use zvol_common::{exit, Format, Global, PoolSpec, WriteGuard};
 use zvolrescue_io::BlockSource;
 
 use crate::model::{
-    to_hex, AssessmentOut, Bucket, Candidate, ContentsOut, Histograms, Index, ProfileOut, Progress,
-    Rejection, SpaceOut, StartByPointers, State, INDEX, INDEX_VERSION, STATE,
+    to_hex, AssessmentOut, Bucket, Candidate, ContentsOut, Histograms, Index, Owner, ProfileOut,
+    Progress, Rejection, SpaceOut, StartByPointers, State, INDEX, INDEX_VERSION, STATE,
 };
 
 /// The search profile, on the command line (C-13, C-16, C-17, C-18).
@@ -622,16 +622,25 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
     // mirror listed every one twice — 2644 candidates became 5288.
     let mut seen_in_mirror: std::collections::BTreeMap<(u64, u64, u64, String), usize> =
         std::collections::BTreeMap::new();
+    // And with the copies folded into them: a resume that knew where a
+    // candidate was and not where its copies were met each copy again
+    // on the other side as a place of its own — a third copy, on the
+    // other member, where a scan in one pass counts a duplicate.
     for c in &candidates {
-        if let Some(g) = groups.get(c.device).copied().flatten() {
-            seen_in_mirror
-                .entry((
-                    g,
-                    c.offset.saturating_sub(base_of(c.device)),
-                    c.slot,
-                    print_of_listed(c),
-                ))
-                .or_insert(c.device);
+        let print = print_of_listed(c);
+        let places = std::iter::once((c.device, c.offset, c.slot))
+            .chain(c.copies.iter().map(|k| (k.device, k.offset, k.slot)));
+        for (device, offset, slot) in places {
+            if let Some(g) = groups.get(device).copied().flatten() {
+                seen_in_mirror
+                    .entry((
+                        g,
+                        offset.saturating_sub(base_of(device)),
+                        slot,
+                        print.clone(),
+                    ))
+                    .or_insert(device);
+            }
         }
     }
     let mut mirror_duplicates = earlier.as_ref().map_or(0, |i| i.mirror_duplicates);
@@ -716,6 +725,14 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         }
     }
 
+    // What the dataset dnodes met on each member lead to, those an
+    // earlier run met with them (C-11): a resume reads on from where
+    // that run stopped, and named its candidates by the datasets it met
+    // itself — a candidate whose dataset lay before that point had no
+    // dataset, and no name, where a scan in one pass gives it both.
+    let mut owners_met: Vec<Vec<Owner>> = (0..members.paths.len())
+        .map(|i| previous.owners.get(i).cloned().unwrap_or_default())
+        .collect();
     for (i, src) in members.sources.iter().enumerate() {
         let Some(src) = src else {
             continue;
@@ -807,10 +824,19 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         // object set again for each — thousands of candidates by hundreds
         // of datasets on a ztest pool of 192 MiB, ten minutes of lz4, and
         // no signal heard.
-        let owners = reader
+        let (met, not_asked_from) = reader
             .as_ref()
             .map(|r| dataset_owners(r, &scan.datasets, &interrupt))
-            .unwrap_or_default();
+            .unwrap_or((Vec::new(), None));
+        // In the order they were met, each once: a resume reads again
+        // from the first candidate it did not walk.
+        let mut known: std::collections::BTreeSet<Owner> = owners_met[i].iter().cloned().collect();
+        for owner in met {
+            if known.insert(owner.clone()) {
+                owners_met[i].push(owner);
+            }
+        }
+        let owners = &owners_met[i];
         // A signal that comes while the candidates are being walked
         // leaves the rest of them for the resume: listed as they were,
         // each was a candidate with nothing walked, scored as nothing,
@@ -886,7 +912,7 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
                     }
                 }
             }
-            let named = name_from_datasets(&owners, hit);
+            let named = name_from_datasets(owners, hit);
             if let Some(&first) = by_bytes.get(&print) {
                 let c = &mut candidates[first];
                 let here = (hit.device, hit.offset, hit.slot);
@@ -993,6 +1019,16 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         if let Some([at, slot]) = cut_at.or(limited_at) {
             reached[i] = reached[i].min(at / 512 * 512);
             cuts[i] = Some([at, slot]);
+            complete = false;
+        }
+        // A signal came while the datasets were being asked: those not
+        // asked are on the part of the member this run read, and a
+        // resume that went on past them would not meet them again. It
+        // reads on from the first of them — nothing there is listed or
+        // counted twice — and asks them.
+        if let Some(at) = not_asked_from {
+            reached[i] = reached[i].min(at / 512 * 512);
+            cuts[i] = cuts[i].or(cut_before);
             complete = false;
         }
     }
@@ -1121,6 +1157,12 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
             cuts
         } else {
             Vec::new()
+        },
+        // Nothing is named after a scan that is done.
+        owners: if complete || owners_met.iter().all(Vec::is_empty) {
+            Vec::new()
+        } else {
+            owners_met
         },
     };
     let text = serde_json::to_string_pretty(&state).expect("serialisable") + "\n";
@@ -1379,16 +1421,18 @@ fn histograms_of(candidates: &[Candidate]) -> Histograms {
 /// of its first block, with the dataset's GUID and creation TXG: what
 /// [`name_from_datasets`] matches a candidate against. A dataset's bonus
 /// points at its object set, and the object set's `ZVOL_OBJ` is the data
-/// of a volume. Read once per member, and not past a signal.
+/// of a volume. Read once per member, and not past a signal: with what
+/// was found comes where on the member the first dataset not asked is,
+/// when a signal left any.
 fn dataset_owners(
     reader: &PoolReader<'_>,
     datasets: &[zfs_read::carve::Hit],
     interrupt: &std::sync::atomic::AtomicBool,
-) -> Vec<(zfs_ondisk::blkptr::Dva, u64, u64)> {
+) -> (Vec<Owner>, Option<u64>) {
     let mut out = Vec::new();
-    for ds in datasets {
+    for (n, ds) in datasets.iter().enumerate() {
         if interrupt.load(Ordering::Relaxed) {
-            break;
+            return (out, datasets[n..].iter().map(|d| d.offset).min());
         }
         let Ok(phys) = zfs_ondisk::dsl::DslDatasetPhys::parse(&ds.dnode.bonus, Endian::Little)
         else {
@@ -1410,9 +1454,17 @@ fn dataset_owners(
         let Some(theirs) = data.blkptr.iter().find(|b| !b.is_hole()) else {
             continue;
         };
-        out.push((theirs.dva[0], phys.guid, phys.creation_txg));
+        let at = theirs.dva[0];
+        out.push(Owner {
+            vdev: at.vdev,
+            offset: at.offset,
+            asize: at.asize,
+            gang: at.gang,
+            guid: phys.guid,
+            creation_txg: phys.creation_txg,
+        });
     }
-    out
+    (out, None)
 }
 
 /// The dataset whose objset still points at this candidate (C-11).
@@ -1426,21 +1478,17 @@ fn dataset_owners(
 /// dataset and its snapshots can all point at the same objset on a pool
 /// this small; the newest is the one worth reporting, the first met of
 /// those as new.
-fn name_from_datasets(
-    owners: &[(zfs_ondisk::blkptr::Dva, u64, u64)],
-    candidate: &zfs_read::carve::Hit,
-) -> Option<(u64, u64)> {
-    let want = candidate.dnode.blkptr.iter().find(|b| !b.is_hole())?;
+fn name_from_datasets(owners: &[Owner], candidate: &zfs_read::carve::Hit) -> Option<(u64, u64)> {
+    let want = candidate.dnode.blkptr.iter().find(|b| !b.is_hole())?.dva[0];
     owners
         .iter()
-        .filter(|(dva, _, _)| *dva == want.dva[0])
-        .fold(
-            None,
-            |best: Option<(u64, u64)>, &(_, guid, txg)| match best {
-                Some((_, t)) if t >= txg => best,
-                _ => Some((guid, txg)),
-            },
-        )
+        .filter(|o| {
+            (o.vdev, o.offset, o.asize, o.gang) == (want.vdev, want.offset, want.asize, want.gang)
+        })
+        .fold(None, |best: Option<(u64, u64)>, o| match best {
+            Some((_, t)) if t >= o.creation_txg => best,
+            _ => Some((o.guid, o.creation_txg)),
+        })
 }
 
 /// What a candidate's own bytes say it holds (C-12).

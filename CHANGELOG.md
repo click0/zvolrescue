@@ -98,6 +98,24 @@ tag and all.
   quotas has headers of two kilobytes. The MOS's header has no such
   dnodes at any length, and its first kilobyte is all that is read.
 
+* **A scan of a mirror stopped and resumed was not the scan done in one
+  pass.** Two things were not carried over. A resume knew where each
+  candidate it had listed was, and not where the copies folded into it
+  were: met again on the other side of the mirror, each copy was a place
+  of its own — listed as one copy more, on the other member, and counted
+  in `ditto_copies` where one pass counts a `mirror_duplicates`. And a
+  candidate is named by the dataset whose dnode points at it (C-11),
+  wherever on the member that dnode is: a resume knew only the datasets
+  it met itself, past where it took up, so the candidates it listed had
+  no `dataset_guid` — no name in `list`, and none for `dump` to go by —
+  where one pass gives them one. A `ztest` mirror, stopped by a signal
+  three to five times and resumed: 2307 of 5428 candidates with a copy
+  too many, and 97 to 137 named otherwise or not at all. The state file
+  keeps what the datasets met lead to (`owners`) until the scan is done.
+  And `--max-hits` bounded the datasets kept as it bounds the hits
+  taken: a scan told to stop after ten hits named its candidates by ten
+  datasets.
+
 ## v0.9.21 — 2026-12-22
 
 **A run ends with the status it earned.** v0.9.20 could leave something

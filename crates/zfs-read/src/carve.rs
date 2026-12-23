@@ -449,6 +449,14 @@ fn as_meta_objset(buf: &[u8]) -> Option<ObjsetPhys> {
         .then_some(os)
 }
 
+/// How many dataset dnodes one pass over a member keeps.
+///
+/// They are not candidates and `max_hits` is not their bound: a scan
+/// told to stop after ten hits kept ten datasets, and the candidates of
+/// every other dataset had no name. A bound of their own, so that what
+/// is kept is bounded on any pool.
+const MAX_DATASETS: usize = 100_000;
+
 /// Record an object-set header, unless the list is already full.
 fn consider_root(scan: &mut Scan, device: usize, offset: u64, found: Found, objset: ObjsetPhys) {
     if scan.roots.len() >= MAX_ROOTS {
@@ -488,8 +496,7 @@ fn consider(
     }
     // A dataset dnode is kept whatever was asked for: it is not a
     // candidate, it is what lets one be named (C-11).
-    if dnode.object_type == zfs_ondisk::dmu::ot::DSL_DATASET && scan.datasets.len() < opts.max_hits
-    {
+    if dnode.object_type == zfs_ondisk::dmu::ot::DSL_DATASET && scan.datasets.len() < MAX_DATASETS {
         scan.datasets.push(Hit {
             device,
             offset,

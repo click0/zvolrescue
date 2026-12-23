@@ -318,6 +318,25 @@ pub struct State {
     /// what a resume met before it on that member was listed already.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<Option<[u64; 2]>>,
+    /// What each dataset dnode met so far leads to, per member: what a
+    /// candidate is named by (C-11). A resume takes up past where these
+    /// were met, and the candidates it lists are theirs as much as those
+    /// listed before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<Vec<Owner>>,
+}
+
+/// The data object of a dataset, by where its first block is, with the
+/// dataset's GUID and creation TXG.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Owner {
+    pub vdev: u32,
+    pub offset: u64,
+    pub asize: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gang: bool,
+    pub guid: u64,
+    pub creation_txg: u64,
 }
 
 /// Read the index of a workspace.

@@ -438,11 +438,13 @@ jobs:
           # zvolcarve scan: a SIGINT a second in ends it at the next
           # chunk (exit 6), the state file says where each member got
           # to, and --resume goes on from there to the end of a range.
-          # The members are sparse 4 GiB copies — the 512 MiB ones scan
-          # in under a second, which leaves nothing to interrupt.
+          # The members are sparse copies of a terabyte each: nothing
+          # reads that in a second, and it has to be so on any machine.
+          # They were of 4 GiB, which a scan took more than a second
+          # over only while it read empty space as lzjb.
           cp --sparse=always /tmp/sigint/member0.img /tmp/sigint/big0.img
           cp --sparse=always /tmp/sigint/member1.img /tmp/sigint/big1.img
-          truncate -s 4G /tmp/sigint/big0.img /tmp/sigint/big1.img
+          truncate -s 1T /tmp/sigint/big0.img /tmp/sigint/big1.img
           set -m
           ./target/release/zvolcarve -f json scan /tmp/sigint/big0.img /tmp/sigint/big1.img -o /tmp/sigint/carve > /tmp/sigint/scan1.json 2>/tmp/sigint/scan1.err &
           pid=$!
@@ -452,7 +454,7 @@ jobs:
           set +e; wait $pid; code=$?; set -e
           cat /tmp/sigint/scan1.err
           test "$code" = 6
-          python3 -c 'import json; s=json.load(open("/tmp/sigint/carve/state.json")); assert not s["complete"], s; assert s["reached"][0] < 4294967296 and s["reached"][1] == 0, s'
+          python3 -c 'import json; s=json.load(open("/tmp/sigint/carve/state.json")); assert not s["complete"], s; assert s["reached"][0] < 1099511627776 and s["reached"][1] == 0, s'
           ./target/release/zvolcarve -q -f json scan /tmp/sigint/big0.img /tmp/sigint/big1.img -o /tmp/sigint/carve --resume --range 0-805306368 > /tmp/sigint/scan2.json
           python3 -c 'import json; s=json.load(open("/tmp/sigint/carve/state.json")); assert s["complete"] and s["reached"][0] >= 805306368 and s["reached"][1] == 805306368, s'
           rm -f /tmp/sigint/big0.img /tmp/sigint/big1.img
