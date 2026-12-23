@@ -10,6 +10,6 @@ pkgbase = zvolrescue
 	depends = gcc-libs
 	depends = glibc
 	source = zvolrescue-0.9.22.tar.gz::https://github.com/click0/zvolrescue/archive/refs/tags/v0.9.22.tar.gz
-	sha256sums = f98f8da30b273a48096f3e198e21f970ac9329365b134b2e638832753b6703a9
+	sha256sums = 3d7a6bfd4b65f7f3a0771af7da0d6774a54a286d13456ddf2b9ed35d59ab8b86
 
 pkgname = zvolrescue

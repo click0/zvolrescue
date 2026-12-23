@@ -1,4 +1,4 @@
-TIMESTAMP = 1797922224
+TIMESTAMP = 1798027222
 SHA256 (rust/crates/adler2-2.0.1.crate) = 320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa
 SIZE (rust/crates/adler2-2.0.1.crate) = 13366
 SHA256 (rust/crates/aead-0.5.2.crate) = d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0
@@ -187,5 +187,5 @@ SHA256 (rust/crates/zeroize-1.9.0.crate) = e13c156562582aa81c60cb29407084cdb54c4
 SIZE (rust/crates/zeroize-1.9.0.crate) = 24480
 SHA256 (rust/crates/zmij-1.0.23.crate) = 29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b
 SIZE (rust/crates/zmij-1.0.23.crate) = 28612
-SHA256 (click0-zvolrescue-v0.9.21_GH0.tar.gz) = f98f8da30b273a48096f3e198e21f970ac9329365b134b2e638832753b6703a9
-SIZE (click0-zvolrescue-v0.9.21_GH0.tar.gz) = 1585259
+SHA256 (click0-zvolrescue-v0.9.22_GH0.tar.gz) = 3d7a6bfd4b65f7f3a0771af7da0d6774a54a286d13456ddf2b9ed35d59ab8b86
+SIZE (click0-zvolrescue-v0.9.22_GH0.tar.gz) = 1610885
