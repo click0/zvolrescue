@@ -128,6 +128,17 @@ tag and all.
   been made from. Found by damaging pools `ztest` made, at random, and
   running every command over them. Both take it the one way now.
 
+* **`zvolfiles objects` walked to the end of what a meta-dnode
+  claimed.** A dataset's array of objects ends at its last block. A
+  meta-dnode that says more — 2^37 blocks over an array of one, a few
+  bytes wrong in one dnode — had `objects` read free slots one at a time
+  to the end of them: days, with every object the dataset has long since
+  written, and nothing said. It goes to the end of the array's own
+  blocks now, where its pointers say where that is. Found by CI's own
+  run of the programs over damaged pools, on a pool it had not made
+  before: the step was red on one push and green on the next, and what
+  was wrong with the pool it kept is now a test.
+
 ## v0.9.21 — 2026-12-22
 
 **A run ends with the status it earned.** v0.9.20 could leave something

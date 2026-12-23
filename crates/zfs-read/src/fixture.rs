@@ -2667,6 +2667,9 @@ pub enum ZplDamage {
     /// UTF-8, which a target may be as much as a name. Nothing is wrong
     /// with such a dataset.
     LinkNotText,
+    /// The dataset's meta-dnode claims 2^37 blocks of objects; the array
+    /// is the one block it was.
+    ArrayTall,
     /// `hello.txt` is called [`ZPL_NAME_OF_CODES`] instead: a newline
     /// and an escape sequence, which a name may hold as much as any
     /// other byte. And `hardlink.txt`, the other name of the same file,
@@ -3073,6 +3076,11 @@ fn build_zpl_objset(
         object_type: ot::DNODE,
         datablksz: 16384,
         blkptrs: vec![dnode_blk],
+        maxblkid: if damage == Some(ZplDamage::ArrayTall) {
+            (1 << 37) - 1
+        } else {
+            0
+        },
         ..DnodeSpec::default()
     }
     .build();

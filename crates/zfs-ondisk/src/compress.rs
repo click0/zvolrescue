@@ -515,8 +515,15 @@ mod tests {
             assert_eq!(lzjb(&stream, 1024).expect("a stream"), plain, "kind {kind}");
             assert_eq!(lzjb_compress(&plain), stream, "kind {kind}");
         }
+        // Under Miri, which takes a thousand times as long, the small
+        // ones: the code they go through is the same.
+        let sizes: &[usize] = if cfg!(miri) {
+            &[512, 1024]
+        } else {
+            &[512, 1024, 4096, 16384, 131072]
+        };
         for kind in 0..5 {
-            for n in [512, 1024, 4096, 16384, 131072] {
+            for &n in sizes {
                 let plain = block(kind, n);
                 assert_eq!(lzjb(&lzjb_compress(&plain), n).expect("a stream"), plain);
             }
@@ -527,13 +534,18 @@ mod tests {
     fn lzjb_reads_as_it_did_a_byte_at_a_time() {
         // Streams that are streams: whole, cut short anywhere, and read
         // to less and to more than they hold.
+        let (whole, step, others) = if cfg!(miri) {
+            (512, 97, 200)
+        } else {
+            (4096, 7, 20_000)
+        };
         for kind in 0..5 {
-            let stream = lzjb_compress(&block(kind, 4096));
-            for lsize in [0, 1, 7, 8, 9, 100, 4095, 4096, 4097, 5000] {
+            let stream = lzjb_compress(&block(kind, whole));
+            for lsize in [0, 1, 7, 8, 9, 100, whole - 1, whole, whole + 1, whole + 904] {
                 same_as_before(&stream, lsize);
             }
-            for cut in (0..stream.len()).step_by(7) {
-                same_as_before(&stream[..cut], 4096);
+            for cut in (0..stream.len()).step_by(step) {
+                same_as_before(&stream[..cut], whole);
             }
         }
         // And whatever else: bytes of no stream at all, most of them low
@@ -543,7 +555,7 @@ mod tests {
             st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             st >> 8
         };
-        for _ in 0..20_000 {
+        for _ in 0..others {
             let len = next() as usize % 80;
             let src: Vec<u8> = (0..len)
                 .map(|_| match next() % 4 {
@@ -560,6 +572,7 @@ mod tests {
     /// read out once, it is a block of the largest size it reaches on
     /// fewer bytes than that.
     #[test]
+    #[cfg_attr(miri, ignore = "hundreds of kilobytes a byte at a time")]
     fn lzjb_of_no_known_size_is_the_largest_block_the_stream_makes() {
         let sizes = [1024usize, 2048, 4096, 16384, 32768, 131072];
         let plain = block(1, 4096);
@@ -604,8 +617,13 @@ mod tests {
     /// reading it out.
     #[test]
     fn nothing_lzjb_wrote_starts_with_nine_zeros() {
+        let sizes: &[usize] = if cfg!(miri) {
+            &[512]
+        } else {
+            &[512, 1024, 4096, 16384]
+        };
         for kind in 0..5 {
-            for n in [512usize, 1024, 4096, 16384] {
+            for &n in sizes {
                 let mut plain = block(kind, n);
                 for lead in [0usize, 4, 9, 64, 300] {
                     plain[..lead].fill(0);

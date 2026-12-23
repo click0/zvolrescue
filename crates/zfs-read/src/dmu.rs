@@ -390,6 +390,23 @@ impl<'r, 'a> DnodeArray<'r, 'a> {
             .saturating_mul(self.slots_per_block())
     }
 
+    /// One past the last object number the array holds a slot for.
+    ///
+    /// [`max_object`](Self::max_object) is what `dn_maxblkid` claims,
+    /// and past the last block of the array that is not a hole every
+    /// slot is free whatever it claims: an array of one block under a
+    /// `dn_maxblkid` of 2^37 was walked a free slot at a time, for
+    /// days. Where the array's own pointers say where its last block
+    /// is, that is the end; where they do not — an indirect block of
+    /// it does not read — the claim is all there is to go by.
+    pub fn end_object(&self) -> u64 {
+        let claimed = self.max_object();
+        match self.meta.data_blocks() {
+            Some(blocks) => claimed.min(blocks.saturating_mul(self.slots_per_block())),
+            None => claimed,
+        }
+    }
+
     /// Read and parse dnode `objnum`; a free slot parses as a free dnode.
     pub fn get(&self, objnum: u64) -> Result<DnodePhys, ReadError> {
         let (block, endian) = self.block(objnum)?;

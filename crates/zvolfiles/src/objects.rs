@@ -156,7 +156,9 @@ pub fn run(
     let interrupt = zvol_common::interrupt_flag();
     let result = with_dataset(spec, dataset, at, true, |fs, opened| {
         let tree = OutTree::open(g, spec, at, opened, output)?;
-        let max = fs.objects.max_object();
+        // To the end of the array's blocks, not of what its meta-dnode
+        // says it has: the two are one on a pool nothing is wrong with.
+        let max = fs.objects.end_object();
         let per = fs.objects.slots_per_block().max(1);
         let mut objects = Vec::new();
         let mut unread: Vec<Unread> = Vec::new();

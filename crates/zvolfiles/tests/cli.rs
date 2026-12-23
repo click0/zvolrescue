@@ -1052,6 +1052,27 @@ fn damaged(dir: &Path, damage: ZplDamage) -> Vec<String> {
         .collect()
 }
 
+/// The pool [`damaged`] makes, with the damage or as it is, in a
+/// directory of its own.
+fn damaged_or_not(dir: &Path, damage: Option<ZplDamage>) -> Vec<String> {
+    std::fs::create_dir_all(dir).expect("a directory");
+    let mut pool = Pool::mirror("tank", 0x5eed_0000_0000_0004, 12)
+        .txgs(&[(4816228, 1757100000), (4816229, 1757100005)]);
+    let members = match damage {
+        Some(damage) => zpl_members_damaged(&mut pool, 64 * 1024 * 1024, damage),
+        None => zpl_members(&mut pool, 64 * 1024 * 1024),
+    };
+    members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let p = dir.join(format!("member{i}.img"));
+            std::fs::write(&p, m).expect("write member");
+            p.to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
 fn manifest_record(out: &Path, path: &str) -> serde_json::Value {
     let m: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
@@ -1134,6 +1155,51 @@ fn a_block_of_another_size_than_its_files_is_said() {
 /// ended it. A hole that long is not hashed, and a file longer than the
 /// output's filesystem takes is refused before a byte of it is: either
 /// way the run goes on to the next object, and ends.
+/// A dataset's array of objects ends at its last block, whatever its
+/// meta-dnode says of how many it has. One that says 2^37 blocks over an
+/// array of one — a few bytes wrong in one dnode — had `objects` read
+/// free slots one at a time to the end of them: days, with every object
+/// the dataset has long since written.
+#[test]
+fn an_array_of_objects_ends_where_its_blocks_do() {
+    let dir = scratch("dmg-array");
+    let sound = damaged_or_not(&dir.join("sound"), None);
+    let tall = damaged_or_not(&dir.join("tall"), Some(ZplDamage::ArrayTall));
+    let listed = |m: &[String], out: &Path| -> Vec<serde_json::Value> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zvolfiles"))
+            .args(["-q", "objects", "tank/fs", &m[0], &m[1]])
+            .arg("-o")
+            .arg(out)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("run zvolfiles");
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(s) = child.try_wait().expect("wait") {
+                break s;
+            }
+            if started.elapsed().as_secs() > 60 {
+                child.kill().ok();
+                panic!("still at it after a minute");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(0));
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(out.join("objects.json")).unwrap()).unwrap();
+        index["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| serde_json::json!([o["object"], o["type"], o["sha256"]]))
+            .collect()
+    };
+    let want = listed(&sound, &dir.join("sound-out"));
+    assert!(want.len() > 5, "{want:?}");
+    assert_eq!(listed(&tall, &dir.join("tall-out")), want);
+}
+
 #[test]
 fn an_object_of_petabytes_does_not_hold_up_the_rest() {
     let dir = scratch("dmg-tall");
