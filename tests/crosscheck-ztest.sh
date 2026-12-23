@@ -6,7 +6,8 @@
 #   tests/crosscheck-ztest.sh [ZVOLRESCUE] [WORKDIR] [WALK-OBJECTS] [UNWRAP-KEY] [ZVOLTIMELINE] [SPACE]
 #
 # Pools: mirror, raidz2, raidz1-of-mirrors, draid1 (4d:6c:1s), draid2
-# (5d:9c:2s). Steps 4-8 need the walk-objects and unwrap-key examples.
+# (5d:9c:2s). Steps 4-8 need the walk-objects and unwrap-key examples,
+# and step 15 zvolcarve, taken from beside ZVOLRESCUE.
 #
 # Third, every block of every object of every dataset is read with the
 # walk-objects example (cargo build --release -p zfs-read --examples):
@@ -22,6 +23,7 @@ WORK=${2:-/tmp/zvolrescue-crosscheck}
 WALK=${3:-./target/release/examples/walk-objects}
 UNWRAP=${4:-$(dirname "$WALK")/unwrap-key}
 TIMELINE=${5:-$(dirname "$ZR")/zvoltimeline}
+CARVE=$(dirname "$ZR")/zvolcarve
 SPACE=${6:-$(dirname "$WALK")/space}
 rm -rf "$WORK"; mkdir -p "$WORK"
 fail=0
@@ -574,6 +576,40 @@ EOF
             echo "   pending: FAILED"; tail -3 "$dir/pending.err"; fail=1
         fi
     fi
+
+    # 15. no uberblock left (SPEC F-64): with every ring erased nothing
+    #     leads to the MOS but its own header, found in raw space — as
+    #     it is where the sectors are large, and compressed where they
+    #     are 512 bytes, since there compressing it saves sectors. The
+    #     datasets read from the newest header found must be zdb's.
+    mkdir -p "$dir/noub"
+    for m in $members; do
+        python3 - "$m" "$dir/noub/$(basename "$m")" <<'EOF'
+import os, shutil, sys
+LABEL = 256*1024
+src, out = sys.argv[1], sys.argv[2]
+shutil.copyfile(src, out)
+aligned = os.path.getsize(out) & ~(LABEL - 1)
+with open(out, "r+b") as f:
+    for off in (0, LABEL, aligned - 2*LABEL, aligned - LABEL):
+        f.seek(off + LABEL // 2); f.write(b"\0" * (LABEL // 2))
+EOF
+    done
+    noub=$(ls "$dir"/noub/ztest.*a)
+    if $ZR -q list -r $noub > /dev/null 2>&1; then
+        echo "   roots: FAILED (a pool with no uberblock left was listed)"; fail=1
+    elif "$CARVE" -q roots $noub -o "$dir/roots" > "$dir/roots.txt" 2> "$dir/roots.err" \
+        && $ZR -f json list -r $noub --roots "$dir/roots" 2> "$dir/roots-list.err" | python3 -c '
+import json,sys
+for d in json.load(sys.stdin)["datasets"]:
+    print(d["name"], d["creation_txg"])' | sort > "$dir/roots-ours.txt" \
+        && cmp -s "$dir/zdb.txt" "$dir/roots-ours.txt"; then
+        echo "   roots: with every uberblock erased, $(head -n 1 "$dir/roots.txt" | sed 's/ in .*//') found in raw space, and the datasets of the newest are zdb's"
+    else
+        echo "   roots: FAILED"; tail -n 3 "$dir/roots.err" "$dir/roots-list.err"
+        diff "$dir/zdb.txt" "$dir/roots-ours.txt" | head; fail=1
+    fi
+    rm -rf "$dir/noub"
 
 }
 

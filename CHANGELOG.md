@@ -15,9 +15,37 @@ tagged. `v0.7.1` is the release that carries those six.
 
 ## Unreleased
 
-**A release is made by the workflow, tag and all.**
+**A pool of 512-byte sectors has a way in when its uberblocks are gone,
+and a search of raw space takes a fraction of the time.** `zvolcarve
+roots` found no object-set header on such a pool at all: there the
+header is stored compressed, and compressed blocks were tried only at
+the sizes of a dnode block. Found on a pool `ztest` made, by measuring
+where the time of a scan went — which was on reading a disk's unwritten
+part as lzjb, a byte at a time. And a release is made by the workflow,
+tag and all.
 
 ### Changed
+
+* **A search of raw space no longer reads empty space as lzjb.** lzjb
+  has no header, so every offset is tried, and zeros read out as zeros
+  kept as they are: at each allocation boundary of a disk's unwritten
+  part, sixteen kilobytes of them made one byte at a time. Its
+  compressor never writes that — the second of four equal bytes is "the
+  byte before, again" — so an offset that starts with nine zeros is
+  passed over at once. A stream is read out once and not once for each
+  size; a block is one only if it was made of fewer bytes than it holds,
+  since OpenZFS stores no other compressed; and an lz4 or zstd frame is
+  read out only where zeros fill out its last sector, as OpenZFS writes
+  it. On two members of 274 MiB, most of them empty: `scan` 2.8 s to 0.2
+  s, `roots` 2.8 s to 0.16 s, `zeropoint` 19.7 s to 1.0 s. The
+  candidates, the roots and the bases are the same. `slots_examined` and
+  the `free` count are smaller: zeros read as blocks were counted, five
+  slots for every one an empty member has.
+
+* **lzjb is read eight literals at a time.** What it reads is what it
+  read: held, in the tests, to streams OpenZFS's own `lzjb.c` wrote and
+  to the reading a byte at a time it replaces, over twenty thousand
+  streams that are none.
 
 * **`release.yml` sets the tag.** Run by hand with a tag that is not
   there yet, it asks `packaging/release-check.sh` whether the commit may
@@ -28,6 +56,31 @@ tagged. `v0.7.1` is the release that carries those six.
   the signature names it, as when a tag is pushed. `dry_run` stops
   before the tag. Until now a tag was made by hand, and nothing held it
   to the commit that was checked.
+
+### Fixed
+
+* **`zvolcarve roots` found no header on a pool of 512-byte sectors.**
+  The MOS header is four kilobytes that compress to one sector, and
+  where a sector is 512 bytes that is what is written (`size=1000L/200P`
+  in `zdb -u`); on 4 KiB sectors nothing is saved and it is stored as it
+  is, which is the only way it was looked for. A compressed block was
+  tried at the sizes of a dnode block — 16, 32 and 128 KiB — and a
+  header is 1, 2 or 4. So the pools SPEC F-64 is for, every uberblock
+  gone, had no way in if their sectors were 512 bytes: `roots` read the
+  members to the end, found nothing and ended 3. On a pool `ztest` made
+  at `ashift=9`, its uberblock rings erased, it finds 969 headers now,
+  the newest of them the pool's last transaction group, and `zvolrescue
+  list --roots` lists what `list` listed before the erasing. `scan`
+  meets the meta-dnodes of such headers as well: 1860 candidates more on
+  one member of that pool, each the root of a dataset.
+
+* **A header of one kilobyte, or of two, was one only where zeros
+  followed it.** A header that long ends where the next block begins.
+  Read as if it were four — with the dnodes that account for users,
+  groups and projects after it — the next block's bytes did not parse,
+  and the header was passed over. Every pool last written before project
+  quotas has headers of two kilobytes. The MOS's header has no such
+  dnodes at any length, and its first kilobyte is all that is read.
 
 ## v0.9.21 — 2026-12-22
 

@@ -818,8 +818,9 @@ impl Alloc {
     }
 
     /// [`put`](Self::put), with `data` compressed as `comp` first —
-    /// `lz4` in ZFS's framing (a big-endian length, then the block) or
-    /// `gzip` as the zlib stream ZFS stores — and the pointer carrying
+    /// `lz4` in ZFS's framing (a big-endian length, then the block),
+    /// `gzip` as the zlib stream ZFS stores, or `lzjb` as its
+    /// compressor writes it — and the pointer carrying
     /// the logical size and the compression code. A block that does not
     /// shrink is stored as it is, as ZFS stores it.
     pub fn put_compressed(
@@ -848,6 +849,7 @@ impl Alloc {
                 enc.write_all(data).expect("in-memory");
                 (enc.finish().expect("in-memory"), 4 + level)
             }
+            Compression::Lzjb => (zfs_ondisk::compress::lzjb_compress(data), 3),
             other => panic!("the fixture does not encode {other:?}"),
         };
         if payload.len() >= data.len() {

@@ -318,7 +318,11 @@ own `objset_phys_t`, walks the DSL from each one it finds, and ranks
 them by how much of the pool came out — so a pool whose uberblock rings
 are all gone still has a way in: its datasets are named, with their GUIDs
 and the sizes its volumes were made, and the volumes `scan` carves are
-listed and extracted under those names. And what F-64 words as
+listed and extracted under those names. The header is looked for as it
+is and as a compressed block, at each of the three lengths it has had —
+one kilobyte, two with user accounting, four with project quotas: where
+a sector is 512 bytes it compresses to one and is stored so, and only
+on larger sectors, where that saves nothing, is it there in plain. And what F-64 words as
 "continue through the DSL as usual" is done by the programs that do it
 for an uberblock: `zvolrescue list` and `dump`, `zvolfiles` and
 `zvoltimeline` take the file `roots` wrote (`--roots`) and read at each

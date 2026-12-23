@@ -13,9 +13,12 @@
 //!
 //! * **plaintext** — every 512-byte slot, which is where a dnode sits
 //!   inside a dnode block that was written uncompressed;
-//! * **lz4** — every block-sized offset tried as the start of a
-//!   compressed block, since OpenZFS compresses metadata with lz4 by
-//!   default and a compressed dnode block matches nothing in plaintext.
+//! * **compressed** — every allocation boundary tried as the start of
+//!   a compressed block, since OpenZFS compresses metadata — with lz4
+//!   by default, lzjb before that — and a compressed dnode block
+//!   matches nothing in plaintext. Nor does an object-set header where
+//!   compressing it saves a sector, which is every pool of 512-byte
+//!   sectors.
 //!
 //! Read-only, streaming and bounded: one buffer, whatever the member's
 //! size, and nothing is written anywhere.
@@ -102,48 +105,118 @@ impl Codec {
     /// Every one this build knows, in the order they are tried.
     pub const ALL: [Codec; 4] = [Codec::Lz4, Codec::Lzjb, Codec::Gzip, Codec::Zstd];
 
-    /// Whether a block starting here could be this compression, judged
-    /// on its first bytes alone.
+    /// The block of this compression that starts at `buf`, when it is
+    /// one of `sizes` long: read out into `scratch`, and how long it is.
     ///
-    /// This is what keeps the pass affordable: three of the four frame
-    /// themselves in a way that settles nearly every offset without
-    /// decompressing anything. lzjb does not, which is why it costs what
-    /// it costs and is not tried unless asked for.
-    fn could_start(self, buf: &[u8], lsize: u64) -> bool {
-        match self {
+    /// Nothing says how long a block found in raw space is, so it is
+    /// read out once, to the largest size there is to look for, and what
+    /// came out says the size. Three of the four frame themselves, which
+    /// settles nearly every offset on its first bytes with nothing read
+    /// out at all, and what such a frame holds is one size or none. lzjb
+    /// has neither a header nor an end: its stream is read for as long
+    /// as it goes, and the block is the largest size it reaches on
+    /// fewer bytes than that — the same stream read to any smaller one
+    /// is the start of that.
+    fn open<'a>(self, buf: &[u8], sizes: &[u64], scratch: &'a mut Scratch) -> Option<&'a [u8]> {
+        let max = usize::try_from(sizes.iter().copied().max()?).ok()?;
+        let is_one = |n: usize| sizes.contains(&(n as u64)).then_some(n);
+        // Set to its length once: a buffer cleared and filled again for
+        // every offset tried is the largest block written over with
+        // zeros each time.
+        if scratch.whole.len() != max {
+            scratch.whole.resize(max, 0);
+        }
+        let len = match self {
             Codec::Lz4 => {
-                let Some(head) = buf.get(0..4) else {
-                    return false;
-                };
-                let clen = u64::from(u32::from_be_bytes(head.try_into().expect("4 bytes")));
+                let clen = u32::from_be_bytes(buf.get(0..4)?.try_into().expect("4 bytes")) as usize;
                 // A compressed block is never as long as what it
                 // decompresses to, and never longer than the buffer.
-                clen > 0 && clen < lsize && (clen as usize) + 4 <= buf.len()
+                if clen == 0 || clen >= max || clen + 4 > buf.len() || !filled_out(buf, clen + 4) {
+                    return None;
+                }
+                let n = compress::lz4_some(buf, &mut scratch.whole)?;
+                is_one(n).filter(|n| clen < *n)?
             }
-            // A zlib stream: the low nibble of the first byte is the
-            // method (8 = deflate) and the two bytes are a multiple of 31.
-            Codec::Gzip => match buf.get(0..2) {
-                Some([a, b]) => a & 0x0f == 8 && (u16::from(*a) * 256 + u16::from(*b)) % 31 == 0,
-                _ => false,
-            },
-            // OpenZFS puts the decompressed size and the level in front
-            // of a magicless zstd frame.
-            Codec::Zstd => compress::zstd_header(buf)
-                .is_some_and(|(_, size)| u64::from(size) > 0 && u64::from(size) <= lsize),
-            // lzjb has no header at all: every offset has to be tried.
-            Codec::Lzjb => true,
-        }
+            Codec::Lzjb => {
+                // Empty space is no stream of lzjb's. Nine zeros would
+                // be eight zeros kept as they are, and its compressor
+                // never keeps the second of four equal bytes: it writes
+                // "the byte before, again". Read out, zeros are zeros,
+                // nine bytes for every eight, and no block — but that
+                // is found out a hundred kilobytes on, at every offset
+                // of a disk's unwritten part, which is where the time
+                // of a scan went.
+                if buf.get(..9)? == [0u8; 9] {
+                    return None;
+                }
+                scratch.sizes.clear();
+                scratch
+                    .sizes
+                    .extend(sizes.iter().filter_map(|s| usize::try_from(*s).ok()));
+                compress::lzjb_some(buf, &mut scratch.whole, &scratch.sizes)?
+            }
+            Codec::Gzip => {
+                // A zlib stream: the low nibble of the first byte is
+                // the method (8 = deflate) and the two bytes are a
+                // multiple of 31.
+                let [a, b] = *buf.get(0..2)? else {
+                    return None;
+                };
+                if a & 0x0f != 8 || (u16::from(a) * 256 + u16::from(b)) % 31 != 0 {
+                    return None;
+                }
+                compress::gzip_some(buf, max, &mut scratch.stream).ok()?;
+                return is_one(scratch.stream.len()).map(|n| &scratch.stream[..n]);
+            }
+            Codec::Zstd => {
+                // OpenZFS puts the compressed length in front of a
+                // magicless zstd frame, then the level and the version
+                // of the library that wrote it — never zero.
+                let clen = u32::from_be_bytes(buf.get(0..4)?.try_into().expect("4 bytes")) as usize;
+                let (_, version) = compress::zstd_header(buf)?;
+                if clen == 0
+                    || clen >= max
+                    || clen + 8 > buf.len()
+                    || version == 0
+                    || !filled_out(buf, clen + 8)
+                {
+                    return None;
+                }
+                compress::zstd_some(buf, max, &mut scratch.stream).ok()?;
+                return is_one(scratch.stream.len())
+                    .filter(|n| clen < *n)
+                    .map(|n| &scratch.stream[..n]);
+            }
+        };
+        Some(&scratch.whole[..len])
     }
+}
 
-    /// Decompress `buf` to exactly `lsize` bytes.
-    fn decompress(self, buf: &[u8], lsize: usize) -> Option<Vec<u8>> {
-        match self {
-            Codec::Lz4 => compress::lz4(buf, lsize).ok(),
-            Codec::Lzjb => compress::lzjb(buf, lsize).ok(),
-            Codec::Gzip => compress::gzip(buf, lsize).ok(),
-            Codec::Zstd => compress::zstd(buf, lsize).ok(),
-        }
-    }
+/// Whether a frame of `len` bytes at the start of `buf` is followed by
+/// zeros to the end of the sector it ends in.
+///
+/// A compressed block is written out to a whole number of sectors, and
+/// OpenZFS fills what is left of the last one with zeros, so that the
+/// block's checksum is of nothing left over from the buffer. Four bytes
+/// that read as a length are common where no block starts — a small
+/// number, big-endian, is two zero bytes and two more — and what follows
+/// such a length is anything at all; reading each one out to see is most
+/// of what a pass over a pool full of data costs.
+fn filled_out(buf: &[u8], len: usize) -> bool {
+    let end = len.next_multiple_of(512).min(buf.len());
+    buf.get(len..end)
+        .is_some_and(|rest| rest.iter().all(|b| *b == 0))
+}
+
+/// Where a compressed block is read out to, one after another: a buffer
+/// of the largest size looked for, for the two that are read out into a
+/// slice, and one that grows, for the two that are read as a stream.
+#[derive(Default)]
+struct Scratch {
+    whole: Vec<u8>,
+    stream: Vec<u8>,
+    /// The sizes looked for, as lengths.
+    sizes: Vec<usize>,
 }
 
 /// One dnode the scan found.
@@ -207,7 +280,7 @@ pub struct Options {
     /// Compressions to try at each allocation-aligned offset (C-10).
     /// Empty means the plaintext pass only.
     pub codecs: Vec<Codec>,
-    /// Block sizes to try when decompressing, largest first.
+    /// The sizes a compressed block is taken to be one of.
     pub block_sizes: Vec<u64>,
     /// Stop after the chunk in which this many hits have been found, so
     /// a wide search can be bounded. The chunk is finished first: a scan
@@ -265,10 +338,14 @@ impl Default for Options {
             // quarter again on top of lz4, which is the cheaper
             // mistake.
             codecs: Codec::ALL.to_vec(),
-            // The sizes a dnode block is written at: `dnodesize` blocks
-            // are 16 KiB by default, 32 KiB and 128 KiB for large dnodes
-            // and busy objsets.
-            block_sizes: vec![16384, 32768, 131072],
+            // The sizes an object-set header has been — 1 KiB, 2 KiB
+            // with user accounting, 4 KiB with project quotas — and
+            // those a dnode block is written at: 16 KiB, and 32 KiB and
+            // 128 KiB for large dnodes and busy objsets. The first three
+            // were not looked for, and a header is stored compressed
+            // wherever that saves a sector: on every pool of 512-byte
+            // sectors, where `roots` found no header at all.
+            block_sizes: vec![1024, 2048, 4096, 16384, 32768, 131072],
             max_hits: 100_000,
             collect_hits: true,
             chunk: 4 << 20,
@@ -355,7 +432,13 @@ fn as_meta_objset(buf: &[u8]) -> Option<ObjsetPhys> {
         return None;
     }
     plausible_head(buf).ok()?;
-    let os = ObjsetPhys::parse(buf, Endian::Little).ok()?;
+    // Its first kilobyte and no more. What comes after is the dnodes
+    // that account for users, groups and projects, where the header is
+    // long enough to have them — and the MOS has none: read from
+    // whatever follows a header of one or two kilobytes on the disk,
+    // they were another block's bytes, did not parse, and the header
+    // was not one.
+    let os = ObjsetPhys::parse(&buf[..1024], Endian::Little).ok()?;
     if os.meta_dnode.object_type != ot::DNODE || os.os_type != ObjsetType::Meta {
         return None;
     }
@@ -488,11 +571,11 @@ fn plaintext_pass(
     }
 }
 
-/// Try `buf` at `at` as the start of an lz4-compressed block.
+/// Try `buf` at `at` as the start of a compressed block.
 ///
-/// OpenZFS frames lz4 with a big-endian four-byte compressed length, so
-/// a length that does not fit the block is settled without decompressing
-/// anything — which is what keeps this pass affordable.
+/// Whatever reads out as a block of one of the sizes looked for is
+/// looked at as the plaintext pass looks at one that was written as it
+/// is: as an object-set header, and slot by slot as dnodes.
 fn compressed_pass(
     scan: &mut Scan,
     opts: &Options,
@@ -500,66 +583,59 @@ fn compressed_pass(
     base: u64,
     buf: &[u8],
     at: usize,
+    scratch: &mut Scratch,
 ) {
     let Some(here) = buf.get(at..) else {
         return;
     };
     for codec in &opts.codecs {
-        for lsize in &opts.block_sizes {
-            if !codec.could_start(here, *lsize) {
-                continue;
+        let Some(out) = codec.open(here, &opts.block_sizes, scratch) else {
+            continue;
+        };
+        if let Some(os) = as_meta_objset(out) {
+            consider_root(
+                scan,
+                device,
+                base + at as u64,
+                Found::Compressed(*codec),
+                os,
+            );
+        }
+        let mut slot = 0u64;
+        let mut off = 0usize;
+        let counting = opts.counts(base + at as u64);
+        while off + DNODE_SIZE <= out.len() {
+            if counting {
+                scan.slots_examined += 1;
             }
-            let Some(out) = codec.decompress(here, *lsize as usize) else {
-                continue;
-            };
-            if let Some(os) = as_meta_objset(&out) {
-                consider_root(
-                    scan,
-                    device,
-                    base + at as u64,
-                    Found::Compressed(*codec),
-                    os,
-                );
-            }
-            let mut slot = 0u64;
-            let mut off = 0usize;
-            let counting = opts.counts(base + at as u64);
-            while off + DNODE_SIZE <= out.len() {
-                if counting {
-                    scan.slots_examined += 1;
+            // Counted the same way as a slot read in plaintext: a
+            // rejection reason for every slot looked at is what
+            // makes an empty result readable (C-15).
+            match plausible_head(&out[off..]) {
+                Err(r) => {
+                    if counting {
+                        scan.counts.bump(r);
+                    }
                 }
-                // Counted the same way as a slot read in plaintext: a
-                // rejection reason for every slot looked at is what
-                // makes an empty result readable (C-15).
-                match plausible_head(&out[off..]) {
-                    Err(r) => {
+                Ok(()) => match DnodePhys::parse(&out[off..], Endian::Little) {
+                    Ok(d) => consider(
+                        scan,
+                        opts,
+                        device,
+                        base + at as u64,
+                        slot,
+                        Found::Compressed(*codec),
+                        d,
+                    ),
+                    Err(_) => {
                         if counting {
-                            scan.counts.bump(r);
+                            scan.counts.bump(Reject::BonusLen);
                         }
                     }
-                    Ok(()) => match DnodePhys::parse(&out[off..], Endian::Little) {
-                        Ok(d) => consider(
-                            scan,
-                            opts,
-                            device,
-                            base + at as u64,
-                            slot,
-                            Found::Compressed(*codec),
-                            d,
-                        ),
-                        Err(_) => {
-                            if counting {
-                                scan.counts.bump(Reject::BonusLen);
-                            }
-                        }
-                    },
-                }
-                off += DNODE_SIZE;
-                slot += 1;
+                },
             }
-            // One size that decompressed cleanly is enough; trying the
-            // rest would report the same block again under another name.
-            break;
+            off += DNODE_SIZE;
+            slot += 1;
         }
     }
 }
@@ -611,6 +687,8 @@ pub fn scan_member(
         + 4;
     let mut at = start;
     let mut buf = vec![0u8; opts.chunk + overlap];
+    // Where a compressed block is read out to, one after another.
+    let mut scratch = Scratch::default();
     while at < end {
         if opts
             .stop
@@ -675,7 +753,7 @@ pub fn scan_member(
             // where the vdev starts.
             let mut off = (opts.vdev_start as i128 - at as i128).rem_euclid(step as i128) as usize;
             while off < own && off < readable {
-                compressed_pass(&mut scan, opts, device, at, window, off);
+                compressed_pass(&mut scan, opts, device, at, window, off, &mut scratch);
                 off += step as usize;
             }
         }
@@ -1293,6 +1371,184 @@ mod tests {
         );
     }
 
+    /// A block as a pool stores it compressed: the stream, and zeros
+    /// to the end of its last sector.
+    fn stored(codec: Codec, block: &[u8]) -> Vec<u8> {
+        let mut v = match codec {
+            Codec::Lz4 => {
+                let packed = lz4_flex::block::compress(block);
+                let mut v = (packed.len() as u32).to_be_bytes().to_vec();
+                v.extend_from_slice(&packed);
+                v
+            }
+            Codec::Lzjb => compress::lzjb_compress(block),
+            Codec::Gzip => {
+                use std::io::Write;
+                let mut enc =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+                enc.write_all(block).expect("in memory");
+                enc.finish().expect("in memory")
+            }
+            Codec::Zstd => panic!("nothing here writes zstd"),
+        };
+        v.resize(v.len().next_multiple_of(512), 0);
+        v
+    }
+
+    /// The MOS header of the fixture pool, as it is on the member.
+    fn a_header() -> (Vec<u8>, ObjsetPhys) {
+        let members = carved();
+        let opts = Options {
+            collect_hits: false,
+            ..Options::default()
+        };
+        let src = MemSource::new(members[0].clone());
+        let root = scan_member(&src, 0, 12, &opts).expect("scan").roots[0].clone();
+        assert_eq!(root.found, Found::Plaintext);
+        let at = root.offset as usize;
+        (members[0][at..at + 1024].to_vec(), root.objset)
+    }
+
+    /// On a pool of 512-byte sectors the MOS header is not stored as it
+    /// is: four kilobytes of it compress to one sector, and that is
+    /// what is written. The sizes tried for a compressed block were
+    /// those of a dnode block, a header is none of them, and `roots`
+    /// found no header on such a pool at all — the pools SPEC F-64 is
+    /// for, with every uberblock gone, had no way in.
+    #[test]
+    fn a_header_stored_compressed_is_found_and_read_again() {
+        let (header, objset) = a_header();
+        // Each size a header has been, in each compression metadata has
+        // been written with, one after another on a member with other
+        // things between them — not zeros — as on a disk in use.
+        let mut member = vec![0x5au8; 1 << 20];
+        let mut put = 0x4_0000usize;
+        let mut placed = Vec::new();
+        for codec in [Codec::Lz4, Codec::Lzjb, Codec::Gzip] {
+            for lsize in [1024usize, 2048, 4096] {
+                let mut block = header.clone();
+                block.resize(lsize, 0);
+                let on_disk = stored(codec, &block);
+                assert!(on_disk.len() < lsize, "{codec:?} {lsize}");
+                member[put..put + on_disk.len()].copy_from_slice(&on_disk);
+                placed.push((put as u64, Found::Compressed(codec)));
+                put += on_disk.len() + 3 * 512;
+            }
+        }
+        let src = MemSource::new(member);
+        let opts = Options {
+            collect_hits: false,
+            ..Options::default()
+        };
+        let roots = scan_member(&src, 0, 9, &opts).expect("scan").roots;
+        assert_eq!(
+            roots
+                .iter()
+                .map(|r| (r.offset, r.found))
+                .collect::<Vec<_>>(),
+            placed
+        );
+        for r in &roots {
+            assert_eq!(r.objset, objset, "{:#x} {:?}", r.offset, r.found);
+            // And read again from where it was found, as the programs
+            // that take `roots.json` read it.
+            let again = root_at(&src, r.offset, r.found).expect("read");
+            assert_eq!(again.as_ref(), Some(&objset), "{:#x}", r.offset);
+        }
+        // Tried for nothing but what was asked: with no compression
+        // named there is no header here.
+        let plain = Options {
+            codecs: Vec::new(),
+            ..opts
+        };
+        assert!(scan_member(&src, 0, 9, &plain)
+            .expect("scan")
+            .roots
+            .is_empty());
+    }
+
+    /// A header of one kilobyte, or of two, ends where the next block
+    /// begins, and what is there is not the accounting dnodes a header
+    /// of four has. Read as if it were, it did not parse, and the
+    /// header of every pool last written before project quotas — two
+    /// kilobytes — was found only where zeros happened to follow it.
+    #[test]
+    fn a_short_header_is_one_whatever_follows_it() {
+        let (header, objset) = a_header();
+        for lsize in [1024usize, 2048] {
+            let mut member = vec![0xffu8; 1 << 20];
+            let put = 0x4_0000usize;
+            member[put..put + lsize].fill(0);
+            member[put..put + 1024].copy_from_slice(&header);
+            let src = MemSource::new(member);
+            let opts = Options {
+                collect_hits: false,
+                ..Options::default()
+            };
+            let roots = scan_member(&src, 0, 9, &opts).expect("scan").roots;
+            assert_eq!(
+                roots
+                    .iter()
+                    .map(|r| (r.offset, r.found))
+                    .collect::<Vec<_>>(),
+                [(put as u64, Found::Plaintext)],
+                "{lsize}"
+            );
+            assert_eq!(roots[0].objset, objset);
+        }
+    }
+
+    /// Four bytes that read as a length are not a block: what follows a
+    /// compressed block in its last sector is zeros, and a frame with
+    /// anything else there is not read out. A block is.
+    #[test]
+    fn a_length_with_no_block_behind_it_is_not_read_out() {
+        let mut block = vec![0u8; 16384];
+        for (i, b) in block.iter_mut().enumerate() {
+            *b = (i / 7 % 5) as u8;
+        }
+        let on_disk = stored(Codec::Lz4, &block);
+        let frame = 4 + u32::from_be_bytes(on_disk[..4].try_into().expect("4 bytes")) as usize;
+        assert!(!frame.is_multiple_of(512) && frame + 1 < on_disk.len());
+        let sizes = Options::default().block_sizes;
+        let mut scratch = Scratch::default();
+        assert_eq!(
+            Codec::Lz4.open(&on_disk, &sizes, &mut scratch),
+            Some(&block[..])
+        );
+        let mut not_one = on_disk.clone();
+        not_one[frame] = 1;
+        assert_eq!(Codec::Lz4.open(&not_one, &sizes, &mut scratch), None);
+        // A size nobody looks for is no block either.
+        let odd = stored(Codec::Lz4, &block[..3000]);
+        assert_eq!(Codec::Lz4.open(&odd, &sizes, &mut scratch), None);
+    }
+
+    /// An lzjb stream says nothing of where it ends, and on a disk it
+    /// reads on into whatever comes next. The block is the largest size
+    /// the stream reaches: a dnode block of sixteen kilobytes is all
+    /// sixteen, not the first one — and a header of four is the four.
+    #[test]
+    fn a_block_of_lzjb_is_the_largest_size_its_stream_reaches() {
+        let sizes = Options::default().block_sizes;
+        let mut scratch = Scratch::default();
+        for lsize in [1024usize, 4096, 16384] {
+            let mut block = vec![0u8; lsize];
+            for (i, b) in block.iter_mut().enumerate() {
+                *b = 1 + (i / 5 % 7) as u8;
+            }
+            let mut on_disk = stored(Codec::Lzjb, &block);
+            // What comes next on the disk is no stream: a match that
+            // reaches back further than anything there is.
+            on_disk.extend_from_slice(&[0xff; 64]);
+            let out = Codec::Lzjb
+                .open(&on_disk, &sizes, &mut scratch)
+                .expect("a block");
+            assert_eq!(&out[..lsize], &block[..], "{lsize}");
+            assert!(out.len() < 2 * lsize.max(2048), "{lsize}: {}", out.len());
+        }
+    }
+
     /// A stop flag already up ends the scan before its first chunk,
     /// with the offset to go on from and nothing read; one that is not
     /// up changes nothing about the scan.
@@ -1459,5 +1715,11 @@ mod tests {
             scan.counts.0.get(&Reject::Free).copied().unwrap_or(0),
             scan.slots_examined
         );
+        // And every slot once. Empty space read as lzjb is a block of
+        // zeros at every offset — sixteen kilobytes of it for every
+        // four of the member, each byte made one at a time: a scan said
+        // it had looked at five slots for every one there is, and most
+        // of the time it took went on a disk's unwritten part.
+        assert_eq!(scan.slots_examined, (4 << 20) / 512);
     }
 }

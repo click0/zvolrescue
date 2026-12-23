@@ -357,12 +357,22 @@ than quietly dropped, because a typo that silently disables a codec is
 the same silent failure again.
 
 Each codec is first asked whether the bytes could be its own — lz4's
-four-byte big-endian length, gzip's method-and-check byte pair, zstd's
-magic — so only lzjb, which has no header, pays a full decompression
-attempt at every slot. Over 100 MB of a `ztest` member the plaintext
-pass alone takes 0.02 s, lz4 adds 0.9 s, lzjb 0.2 s, gzip 0.03 s and
-zstd 0.15 s; all four together 1.15 s. That is the price of not having
-to know in advance what wrote the pool.*
+four-byte big-endian length, with zeros after its frame to the end of
+the sector as OpenZFS fills one out, gzip's method-and-check byte pair,
+zstd's length and library version — and what passes is read out once, to
+the largest size looked for. The size it comes out at is the block's,
+if it is one of a dnode block's (16, 32, 128 KiB) or of an object-set
+header's (1, 2, 4 KiB): on a pool of 512-byte sectors the MOS header is
+stored compressed, and `roots` finds it by this pass or not at all.
+lzjb has neither a header nor an end, so every offset is tried — but
+for one that starts with nine zeros, which its compressor never writes
+and a disk's unwritten part is made of — and its stream is a block of
+the largest size it reaches on fewer bytes than that. Over 100 MB of a
+`ztest` member with 4 KiB sectors the plaintext pass alone takes 0.02 s
+and lz4 adds 0.45 s; lzjb, gzip and zstd add 0.01 s between them. With
+512-byte sectors there are eight times the offsets to try: lz4 adds
+1.6 s and zstd 0.15 s. That is the price of not having to know in
+advance what wrote the pool.*
 
 ---
 

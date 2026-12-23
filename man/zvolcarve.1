@@ -226,6 +226,14 @@ Metadata is lz4 on any modern pool and lzjb on one made before the
 .Ql lz4_compress
 feature; each one costs a pass, and dropping the wrong one finds
 nothing.
+That holds for
+.Cm roots
+as for
+.Cm scan :
+on a pool of 512-byte sectors the object-set header itself is stored
+compressed, and
+.Ql none
+finds no root there.
 The offsets are those the member's top-level vdev allocates at, its
 ashift apart; with no label and no
 .Fl -hints
