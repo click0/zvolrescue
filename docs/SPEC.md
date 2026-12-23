@@ -1,6 +1,6 @@
 # zvolrescue — Technical Specification (ТЗ)
 
-**Status:** living document, revised 2026-12-22 (tool at v0.9.21) · **Owner:** Vladyslav V. Prodan
+**Status:** living document, revised 2026-12-23 (tool at v0.9.22) · **Owner:** Vladyslav V. Prodan
 
 **Ukrainian version:** [SPEC.uk.md](SPEC.uk.md) · **Companion tools:** [COMPANIONS.md](COMPANIONS.md)
 
@@ -757,6 +757,12 @@ pools OpenZFS 2.1 and 2.2 themselves made.
 it prints (§7); a bulk `dump -r` names what of the dataset tree did not
 read, and ends 4 over it (F-31); and the programs themselves are run
 over the damaged pools the fuzzer keeps (§9).
+`v0.9.22` finds the MOS's header where it is stored compressed, as a
+pool of 512-byte sectors stores it, and where it is one kilobyte or two
+long (F-64); a header is of the transaction group its pointers lead
+to, for `zvolcarve roots` as for the programs `--roots` is given to
+(F-10); and a scan of raw space stopped and resumed is the scan done
+in one pass, on a mirror as well (COMPANIONS C-08).
 `1.0.0` is the full release, and waits for what no CI can supply: three real-world incidents with
 documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents)
 says what counts as one, what its record holds and how one is taken
