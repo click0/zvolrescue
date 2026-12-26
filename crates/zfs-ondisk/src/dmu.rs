@@ -331,6 +331,34 @@ impl DnodePhys {
         self.indblksz() / blkptr::SIZE as u64
     }
 
+    /// How many data blocks the dnode's tree can address: its own
+    /// pointers, times the pointers of an indirect block for every
+    /// level above the first. More than a block id counts saturates.
+    pub fn addressable_blocks(&self) -> u64 {
+        let Some(above) = u32::from(self.nlevels).checked_sub(1) else {
+            return 0;
+        };
+        let per = u32::from(self.indblkshift).saturating_sub(blkptr::SIZE.trailing_zeros());
+        let own = self.blkptr.len() as u64;
+        1u64.checked_shl(per.saturating_mul(above))
+            .and_then(|span| own.checked_mul(span))
+            .unwrap_or(if own == 0 { 0 } else { u64::MAX })
+    }
+
+    /// How many data blocks the dnode has: one more than its largest
+    /// block id, and no more than its tree addresses.
+    ///
+    /// ZFS raises `dn_nlevels` before it writes a block the tree could
+    /// not reach, so a dnode of its making never says more. One that
+    /// does was damaged, and the blocks past its tree are nowhere: the
+    /// id alone made a volume of three blocks one of 24576 TiB, read —
+    /// every block of it a hole — for months.
+    pub fn blocks(&self) -> u64 {
+        self.maxblkid
+            .saturating_add(1)
+            .min(self.addressable_blocks())
+    }
+
     /// Bytes this dnode occupies in the dnode array.
     pub fn slot_bytes(&self) -> usize {
         DNODE_SIZE * (1 + self.extra_slots as usize)
@@ -567,6 +595,57 @@ mod tests {
             .props(2, 7, ot::ZVOL, 0)
             .births(0, 9, 1)
             .bytes(Endian::Little)
+    }
+
+    /// The blocks a dnode has are those its tree addresses, whatever
+    /// its largest block id says: one pointer more for every pointer of
+    /// its own, and as many again as an indirect block holds for every
+    /// level above the first.
+    #[test]
+    fn a_dnode_has_no_more_blocks_than_its_tree_addresses() {
+        let dnode = |nlevels, indblkshift, ptrs: usize, maxblkid| {
+            let raw = DnodeSpec {
+                object_type: ot::ZVOL,
+                indblkshift,
+                nlevels,
+                datablksz: 8192,
+                maxblkid,
+                blkptrs: vec![bp(0x1000); ptrs],
+                ..DnodeSpec::default()
+            }
+            .build();
+            DnodePhys::parse(&raw, Endian::Little).unwrap()
+        };
+        // As ZFS writes them: the id is within the tree.
+        for (nlevels, shift, ptrs, maxblkid, addressable) in [
+            (1, 17, 3, 2, 3),
+            (1, 17, 1, 0, 1),
+            (2, 17, 1, 1000, 1024),
+            (2, 14, 3, 383, 384),
+            (3, 17, 1, 1 << 19, 1 << 20),
+            (7, 17, 3, u64::MAX >> 4, 3 << 60),
+        ] {
+            let d = dnode(nlevels, shift, ptrs, maxblkid);
+            assert_eq!(d.addressable_blocks(), addressable, "{nlevels} {shift}");
+            assert_eq!(d.blocks(), maxblkid + 1, "{nlevels} {shift}");
+        }
+        // Damaged: an id past the tree is not a count of blocks.
+        for (nlevels, shift, ptrs, addressable) in [(1, 17, 3, 3), (2, 14, 2, 256)] {
+            for maxblkid in [addressable, 0x300_0000_0002, u64::MAX] {
+                let d = dnode(nlevels, shift, ptrs, maxblkid);
+                assert_eq!(d.blocks(), addressable, "{nlevels} {maxblkid}");
+            }
+        }
+        // More than a block id counts, or a shift no word has: every id.
+        for (nlevels, shift) in [(8, 16), (8, 17), (255, 17), (255, 255)] {
+            let d = dnode(nlevels, shift, 3, u64::MAX);
+            assert_eq!(d.addressable_blocks(), u64::MAX, "{nlevels} {shift}");
+            assert_eq!(d.blocks(), u64::MAX);
+        }
+        // No level, no block; an indirect block too small for a pointer
+        // holds one, as the reader takes it.
+        assert_eq!(dnode(0, 17, 3, 9).blocks(), 0);
+        assert_eq!(dnode(3, 3, 2, 9).addressable_blocks(), 2);
     }
 
     #[test]

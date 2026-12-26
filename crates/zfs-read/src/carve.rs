@@ -907,7 +907,8 @@ pub fn score(hit: &Hit) -> f64 {
 /// memory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Assessment {
-    /// Blocks the dnode claims (`maxblkid + 1`, capped by the walk).
+    /// Blocks the dnode has: `maxblkid + 1`, and no more than its tree
+    /// addresses.
     pub blocks_total: u64,
     /// Blocks that read and whose checksum verified.
     pub blocks_verified: u64,
@@ -973,7 +974,10 @@ pub fn assess_against(
     stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> Assessment {
     let d = obj.dnode();
-    let total = d.maxblkid.saturating_add(1);
+    // The blocks its tree addresses: an id past them names no block,
+    // and a walk spread over such a range sampled holes that are not
+    // the candidate's and called it mostly empty.
+    let total = d.blocks();
     let step = if sample == 0 || total <= sample {
         1
     } else {
@@ -1162,7 +1166,7 @@ mod tests {
             .max_by(|a, b| score(a).partial_cmp(&score(b)).expect("finite"))
             .expect("a hit");
         assert_eq!(best.dnode.datablksz(), 8192);
-        assert_eq!(best.dnode.maxblkid, 3);
+        assert_eq!(best.dnode.maxblkid, 2);
     }
 
     /// A header or a dnode in the last slot of a chunk is read whole,
@@ -1685,17 +1689,27 @@ mod tests {
             .expect("a hit");
         let obj = crate::dmu::ObjectReader::new(&reader, best.dnode.clone(), Endian::Little);
         let a = assess(&obj, 0);
-        assert_eq!(a.blocks_total, 4);
+        assert_eq!(a.blocks_total, 3);
         assert_eq!(a.blocks_failed, 0, "{a:?}");
-        assert_eq!(a.blocks_verified + a.blocks_holes, 4, "{a:?}");
+        assert_eq!(a.blocks_verified + a.blocks_holes, 3, "{a:?}");
         assert_eq!(a.agreement(), 1.0);
 
-        // The same dnode claiming every block id there is: a sampled walk
-        // ends after its samples — the next id used to saturate at
-        // u64::MAX and the walk never ended — and a full one ends when
-        // asked to stop.
+        // The same dnode claiming a block past the three its one level
+        // addresses: the walk is of those three. Spread over the ids up
+        // to the one it claims, it sampled holes that are nobody's.
+        let mut past = best.dnode.clone();
+        past.maxblkid = 1 << 40;
+        let obj = crate::dmu::ObjectReader::new(&reader, past, Endian::Little);
+        assert_eq!(assess(&obj, 256), a);
+
+        // And claiming every block id there is, under a tree tall enough
+        // to address them: a sampled walk ends after its samples — the
+        // next id used to saturate at u64::MAX and the walk never ended
+        // — and a full one ends when asked to stop.
         let mut huge = best.dnode.clone();
         huge.maxblkid = u64::MAX;
+        (huge.nlevels, huge.indblkshift) = (8, 16);
+        assert_eq!(huge.blocks(), u64::MAX);
         let obj = crate::dmu::ObjectReader::new(&reader, huge, Endian::Little);
         let a = assess(&obj, 256);
         assert!(a.sampled);

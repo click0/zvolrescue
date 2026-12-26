@@ -338,8 +338,16 @@ because a guess with no number is honest and an invented number is not.
 `dump` takes its size from `--size` first, then from what the volume
 holds, then from what the dnode implies — and says which. On the
 fixture, whose volume carries an ext4 superblock made for 32 MiB while
-its dnode has four 8 KiB blocks, a carve with no size given produces the
-same image as the walked extraction, byte for byte.
+its dnode has three 8 KiB blocks, a carve with no size given produces
+the same image as the walked extraction, byte for byte.
+
+What a dnode implies is one block past its largest block id, and no more
+blocks than its tree addresses: ZFS adds a level before it writes a
+block the tree could not reach, so an id past them is a damaged dnode's.
+It sizes nothing — not the candidate in `list`, not the walk that
+assesses it, not the image — and `dump` says that it was passed over.
+Taken at its word, an id changed in two bytes made the fixture's volume
+an image of 24576 TiB, written a hole at a time.
 
 The signatures are checked in CI against filesystems the runner really
 makes with `mkfs.ext4` and `mkswap`, which is the one place this can be

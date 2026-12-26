@@ -130,6 +130,31 @@ before OpenZFS 2.0.
   `scan`: where every member is given with its labels as they were, it
   holds `scan` now to the pool being readable and no vdev of it missing.
 
+* **A damaged block id made a carved volume an image of 24576 TiB.** A
+  dnode's largest block id (`dn_maxblkid`) was taken for the number of
+  its blocks wherever one was wanted. ZFS adds a level to an object's
+  tree before it writes a block the tree could not reach, so the id of a
+  dnode of its making lies within what the tree addresses; one past it
+  is a damaged dnode's, and the blocks it claims are nowhere.
+  `zvolcarve` took such an id at its word: the candidate was listed at
+  the size the id gave, its assessment was a sample of holes across the
+  range claimed — 255 of them and one block verified, of a volume of
+  three blocks — and `dump`, finding the filesystem inside "made for
+  fewer than its blocks hold", wrote an image of that size a hole at a
+  time: 24576 TiB for an id changed in two bytes, months of it, with
+  nothing to say it would not end. A dnode's blocks are now those its
+  tree addresses, in `zvolcarve scan`, `list` and `dump` and in the
+  extraction every program shares; `dump` says when an id was passed
+  over, and takes the size from what the volume holds, or from the tree.
+  In `zvolrescue dump`, where the size is the volume's own property, the
+  same id hid the hole that ends a thin volume: it was read a block at a
+  time with no word of it, and is said before it is hashed, as any
+  other. An index written by an earlier build, which records the size
+  the id alone gives, is read as before. Found by
+  `tests/damaged-pools.py`, run for twenty minutes instead of CI's two:
+  8027 damaged pools, and this the one finding. The fixture's own volume
+  said four blocks under a tree that addresses three, and says three.
+
 ## v0.9.22 — 2026-12-23
 
 **A pool of 512-byte sectors has a way in when its uberblocks are gone,

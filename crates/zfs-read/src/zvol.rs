@@ -183,10 +183,15 @@ pub const TAIL_NOTE: u64 = 1 << 30;
 
 /// Where the last block of `obj` ends within a volume of `volsize`
 /// bytes: what follows is a hole to the volume's end.
+///
+/// The last block is the last the dnode's tree addresses
+/// ([`DnodePhys::blocks`](zfs_ondisk::dmu::DnodePhys::blocks)), not
+/// what its largest block id alone says: a damaged id put the end of
+/// the data at the end of the volume, and the hole it hid was read a
+/// block at a time with no word of it.
 pub fn data_end(obj: &ObjectReader<'_, '_>, volsize: u64) -> u64 {
     obj.dnode()
-        .maxblkid
-        .saturating_add(1)
+        .blocks()
         .saturating_mul(obj.dnode().datablksz())
         .min(volsize)
 }
@@ -352,7 +357,10 @@ pub fn extract_from(
     }
     // Blocks that lie inside volsize; the tree may extend past it.
     let blocks_in_volume = volsize.div_ceil(bs);
-    let blocks_total = obj.dnode().maxblkid.saturating_add(1).min(blocks_in_volume);
+    // No more of them than the dnode's tree addresses: past it there is
+    // nothing to locate, and the rest of the volume is the hole that
+    // ends it, hashed below without asking for a block.
+    let blocks_total = obj.dnode().blocks().min(blocks_in_volume);
     let mut report = Report {
         volsize,
         blocksize: bs,
@@ -789,9 +797,10 @@ mod tests {
         let tree = walk(&mos, "tank").unwrap();
         let ds = tree.get("tank/vm/disk0").unwrap();
         let (obj, _) = open_volume(&reader, ds).unwrap();
-        // What the disk held before: no hole of it reads as zeros.
+        // What the disk held before, under the volume's three blocks:
+        // no hole of it reads as zeros.
         let mut sink = MemSink {
-            data: vec![0xaa; 32768],
+            data: vec![0xaa; 24576],
             writes: Vec::new(),
         };
         extract(
@@ -802,7 +811,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap();
-        assert_eq!(&sink.data[..32768], &expected_image()[..32768]);
+        assert_eq!(&sink.data[..24576], &expected_image()[..24576]);
     }
 
     /// A size no image can have is refused before a block is read: the
@@ -827,13 +836,13 @@ mod tests {
             );
             assert!(sink.writes.is_empty());
         }
-        // Four blocks of 8 KiB, the last at 24576.
-        assert_eq!(data_end(&obj, 32 << 20), 32768);
+        // Three blocks of 8 KiB, the last at 16384.
+        assert_eq!(data_end(&obj, 32 << 20), 24576);
         assert_eq!(data_end(&obj, 20000), 20000);
         assert_eq!(tail_said(&obj, 32 << 20), None);
         let said = tail_said(&obj, 3 << 30).expect("a hole of nearly 3 GiB");
         assert!(
-            said.starts_with("3221225472 bytes, and its last block ends at byte 32768: the 3221192704 bytes after it are a hole"),
+            said.starts_with("3221225472 bytes, and its last block ends at byte 24576: the 3221200896 bytes after it are a hole"),
             "{said}"
         );
         assert_eq!(interrupted_said(3, 640), "at block 3 of 640");
@@ -923,10 +932,10 @@ mod tests {
             |_, _| calls += 1,
         )
         .unwrap();
-        assert_eq!(r.blocks_total, 4);
-        assert_eq!((r.blocks_read, r.blocks_holes, r.blocks_zeroed), (2, 2, 0));
+        assert_eq!(r.blocks_total, 3);
+        assert_eq!((r.blocks_read, r.blocks_holes, r.blocks_zeroed), (2, 1, 0));
         assert_eq!(r.bytes_written, 16384);
-        assert_eq!(calls, 4);
+        assert_eq!(calls, 3);
         assert!(r.bad.is_empty() && !r.aborted);
         let want = expected_image();
         assert_eq!(sink.data, want);
@@ -936,6 +945,38 @@ mod tests {
         assert_eq!(r.sha256, h.finish().sha256);
         // A filesystem is refused.
         assert!(open_volume(&reader, tree.get("tank/vm").unwrap()).is_err());
+    }
+
+    /// A largest block id past the blocks the dnode's tree addresses is
+    /// not the volume's last block: the blocks are those of the tree,
+    /// and what follows is the hole that ends the volume, said before
+    /// it is hashed. Taken at its word, an id damaged to 2^41 put the
+    /// end of the data at the end of the volume: every block of the
+    /// hole was located, through no pointer, and nothing said so.
+    #[test]
+    fn a_block_id_past_the_tree_is_not_where_the_data_ends() {
+        let (s, a, ub, _) = build();
+        let reader = PoolReader::new(&a, vec![Some(&s[0] as &dyn BlockSource)]);
+        let mos = open_mos(&reader, &ub).unwrap();
+        let tree = walk(&mos, "tank").unwrap();
+        let ds = tree.get("tank/vm/disk0").unwrap();
+        let (obj, endian) = open_volume(&reader, ds).unwrap();
+        let mut damaged = obj.dnode().clone();
+        damaged.maxblkid = 0x300_0000_0002;
+        let damaged = ObjectReader::new(&reader, damaged, endian);
+        assert_eq!((obj.dnode().blocks(), damaged.dnode().blocks()), (3, 3));
+        for size in [32 << 20, 3 << 30] {
+            assert_eq!(data_end(&damaged, size), 24576);
+            assert_eq!(tail_said(&damaged, size), tail_said(&obj, size));
+        }
+        let read = |obj: &ObjectReader<'_, '_>| {
+            let mut sink = MemSink::default();
+            let r = extract(obj, 32 << 20, &mut sink, OnError::Zero, |_, _| {}).unwrap();
+            (r.blocks_total, r.blocks_holes, r.sha256, sink.data)
+        };
+        let got = read(&damaged);
+        assert_eq!((got.0, got.1), (3, 1));
+        assert!(got == read(&obj));
     }
 
     #[test]
@@ -1837,7 +1878,7 @@ mod tests {
         direct.update(&full.data);
         let direct = direct.finish();
         assert_eq!((rest.sha1, rest.md5), (direct.sha1, direct.md5));
-        assert_eq!((rest.blocks_read, rest.blocks_holes), (1, 1)); // blocks 2 and 3 only
+        assert_eq!((rest.blocks_read, rest.blocks_holes), (1, 0)); // block 2 only
     }
 
     /// A SIGINT reaches the loop as a flag, and the loop ends at the
@@ -1916,7 +1957,7 @@ mod tests {
         assert_eq!(rest.interrupted_at, None);
         assert_eq!(sink.data, full.data);
         assert_eq!(rest.sha256, whole.sha256);
-        assert_eq!((rest.blocks_read, rest.blocks_holes), (1, 2));
+        assert_eq!((rest.blocks_read, rest.blocks_holes), (1, 1));
 
         // A volume far larger than its last block — a thin volume, or a
         // size taken from a filesystem inside it — spends its time

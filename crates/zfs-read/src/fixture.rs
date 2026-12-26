@@ -1386,7 +1386,9 @@ pub fn build_sample_mos_variant(
             DnodeSpec {
                 object_type: ot::ZVOL,
                 datablksz: 8192,
-                maxblkid: 3,
+                // The last block its three pointers reach: ZFS adds a
+                // level before it writes one past them.
+                maxblkid: 2,
                 blkptrs: vec![blk0, [0u8; blkptr::SIZE], blk2],
                 ..DnodeSpec::default()
             }

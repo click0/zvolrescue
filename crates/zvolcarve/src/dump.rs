@@ -151,6 +151,18 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         return zvol_common::end_early(g, "zvolcarve", spec, exit::USAGE);
     }
     let reader = crate::primed_reader(&pool, &members);
+    // A largest block id past the blocks the dnode's tree addresses is
+    // not one ZFS wrote there, and sizes nothing: taken for the size,
+    // one damaged id made a volume of three blocks an image of 24576
+    // TiB, written a hole at a time with nothing to say it would not
+    // end. `implied_size` is held to the tree; say that it was.
+    let blocks = dnode.blocks();
+    let past_tree = (dnode.maxblkid >= blocks).then(|| {
+        format!(
+            "the dnode's largest block id, {}, is past the {blocks} block(s) its {} level(s) address: a damaged dnode, and the id is not taken for the volume's size",
+            dnode.maxblkid, dnode.nlevels
+        )
+    });
     let obj = ObjectReader::new(&reader, dnode, Endian::Little);
 
     // The dnode says how many blocks it has, not how large the volume
@@ -207,10 +219,12 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         );
     }
     if !g.quiet {
+        if let Some(past) = &past_tree {
+            errln!("zvolcarve: {}: {past}", c.id);
+        }
         errln!(
-            "zvolcarve: {}: {} block(s) of {} bytes, {size} bytes ({why})",
+            "zvolcarve: {}: {blocks} block(s) of {} bytes, {size} bytes ({why})",
             c.id,
-            c.maxblkid.saturating_add(1),
             c.volblocksize,
         );
         if let Some(tail) = zfs_read::zvol::tail_said(&obj, size) {

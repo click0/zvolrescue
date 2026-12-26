@@ -340,6 +340,9 @@ Extract this many bytes.
 Without it the image is as large as a filesystem found at its start
 was made for, or, when none was found or it was made for less than
 the volume's blocks hold, as large as the dnode implies.
+A dnode implies one block past its largest block id, and no more
+blocks than its tree addresses: an id past them is a damaged dnode's,
+is said on standard error, and sizes nothing.
 What lies past the volume's last block is a hole: it is written as
 one and hashed as zeros, at the rate a hash goes, and a hole of a
 gibibyte or more is said before the run begins.

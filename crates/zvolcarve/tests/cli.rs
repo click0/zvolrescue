@@ -992,14 +992,14 @@ fn an_index_that_contradicts_its_own_dnode_is_refused() {
     // The same dnode with another last block: `dn_maxblkid` is its
     // bytes 16..24.
     let mut other = hex.clone();
-    assert_eq!(&other[32..34], "03", "{hex}");
+    assert_eq!(&other[32..34], "02", "{hex}");
     other.replace_range(32..34, "63");
     let img = dir.join("carved.img");
     let edits: [(&str, serde_json::Value, &str); 9] = [
         (
             "implied_size",
             (1u64 << 47).into(),
-            "implied_size is 140737488355328, and the dnode in the same record says 32768",
+            "implied_size is 140737488355328, and the dnode in the same record says 24576",
         ),
         (
             "volblocksize",
@@ -1009,7 +1009,7 @@ fn an_index_that_contradicts_its_own_dnode_is_refused() {
         (
             "maxblkid",
             99.into(),
-            "maxblkid is 99, and the dnode in the same record says 3",
+            "maxblkid is 99, and the dnode in the same record says 2",
         ),
         (
             "levels",
@@ -1029,7 +1029,7 @@ fn an_index_that_contradicts_its_own_dnode_is_refused() {
         (
             "dnode_hex",
             other.into(),
-            "maxblkid is 3, and the dnode in the same record says 99",
+            "maxblkid is 2, and the dnode in the same record says 99",
         ),
         (
             "dnode_hex",
@@ -1078,6 +1078,148 @@ fn an_index_that_contradicts_its_own_dnode_is_refused() {
         img.to_str().unwrap(),
     ]);
     assert_eq!(code, 0, "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A dnode whose largest block id is past the blocks its tree addresses
+/// is a damaged one, and the id sizes nothing: the candidate is the
+/// blocks its pointers reach, in `list`, in its assessment and in
+/// `dump`, which says so. Taken at its word, one id damaged in two
+/// bytes — found by the damaged pools of `tests/damaged-pools.py` —
+/// made the fixture's volume of three blocks an image of 24576 TiB,
+/// "implied by the dnode", and the run wrote it a hole at a time: months
+/// of it, with nothing to say it would not end. An index of a build
+/// that recorded that size is read as this one writes it.
+#[test]
+fn a_block_id_past_the_dnodes_tree_sizes_nothing() {
+    let dir = scratch("past-tree");
+    let members = carved_members(&dir, 0x4242, "member");
+    // The volume's dnode as it is now, by where it lies: the carved
+    // fixture holds an earlier one of the same volume too.
+    let scan = |name: &str, at: Option<&serde_json::Value>| {
+        let carve = dir.join(name);
+        let carve_s = carve.to_string_lossy().into_owned();
+        let (code, _, err) = run(&["-q", "scan", &members[0], &members[1], "-o", &carve_s]);
+        assert_eq!(code, 0, "{err}");
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(carve.join("candidates.json")).unwrap()).unwrap();
+        let c = index["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["dnode_type_code"] == 23 && at.is_none_or(|at| c["offset"] == *at))
+            .expect("the volume's dnode")
+            .clone();
+        (carve_s, index, c)
+    };
+    let (_, _, whole) = scan("carve-whole", None);
+    assert_eq!(
+        (&whole["maxblkid"], &whole["implied_size"]),
+        (&2.into(), &24576.into())
+    );
+    assert_eq!(whole["assessment"]["blocks_total"], 3, "{whole}");
+
+    // The same dnode on the members, with bytes 5 and 6 of
+    // `dn_maxblkid` — bytes 16..24 of the dnode — changed.
+    let hex = whole["dnode_hex"].as_str().unwrap();
+    let dnode: Vec<u8> = (0..512)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let mut changed = 0;
+    for m in &members {
+        let mut image = std::fs::read(m).unwrap();
+        let at: Vec<usize> = (0..image.len() - 512)
+            .step_by(512)
+            .filter(|&at| image[at..at + 512] == dnode[..])
+            .collect();
+        for at in at {
+            image[at + 20..at + 22].copy_from_slice(&[0x00, 0x03]);
+            changed += 1;
+        }
+        std::fs::write(m, image).unwrap();
+    }
+    assert!(changed >= 2, "{changed}");
+    const CLAIMED: u64 = 0x300_0000_0002;
+
+    let (carve_s, index, c) = scan("carve", Some(&whole["offset"]));
+    assert_eq!(c["maxblkid"], CLAIMED, "{c}");
+    assert_eq!(c["implied_size"], 24576, "{c}");
+    assert_eq!(c["assessment"]["blocks_total"], 3, "{c}");
+    assert_eq!(c["assessment"]["sampled"], false, "{c}");
+    assert_eq!(c["assessment"], whole["assessment"], "{c}");
+    let id = c["id"].as_str().unwrap();
+
+    let dump = |name: &str, more: &[&str]| {
+        let img = dir.join(name);
+        let mut args = vec!["-f", "json", "dump", &carve_s, id, &members[0], &members[1]];
+        let o = img.to_string_lossy().into_owned();
+        args.extend(["-o", &o]);
+        args.extend(more);
+        let (code, out, err) = run(&args);
+        assert_eq!(code, 0, "{name}: {err}");
+        assert!(
+            err.contains(&format!(
+                "{id}: the dnode's largest block id, {CLAIMED}, is past the 3 block(s) its 1 level(s) address"
+            )),
+            "{name}: {err}"
+        );
+        assert!(!dir.join(format!("{name}.resume.json")).exists(), "{name}");
+        (json(&out), err, std::fs::metadata(&img).unwrap().len())
+    };
+    // The size is what the filesystem inside was made for, as for the
+    // dnode as ZFS wrote it.
+    let (doc, err, len) = dump("carved.img", &[]);
+    assert!(
+        err.contains(&format!(
+            "{id}: 3 block(s) of 8192 bytes, 33554432 bytes (the ext2/3/4 inside it was made for this)"
+        )),
+        "{err}"
+    );
+    assert_eq!(len, 32 << 20);
+    assert_eq!(doc["volumes"][0]["sha256"], FIXTURE_SHA256, "{doc}");
+    assert_eq!(doc["volumes"][0]["blocks_total"], 3, "{doc}");
+
+    // As a build before this one wrote the index: the size the id alone
+    // gives. It is the same candidate, and the same image.
+    let mut older = index.clone();
+    let claimed_size = 8192 * (CLAIMED + 1);
+    for c in older["candidates"].as_array_mut().unwrap() {
+        if c["id"] == id {
+            c["implied_size"] = claimed_size.into();
+        }
+    }
+    let index_path = dir.join("carve").join("candidates.json");
+    std::fs::write(&index_path, serde_json::to_vec(&older).unwrap()).unwrap();
+    let (code, out, err) = run(&["-f", "json", "list", &carve_s]);
+    assert_eq!(code, 0, "{err}");
+    let listed = json(&out);
+    let listed = listed["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .expect("listed");
+    assert_eq!(listed["implied_size"], 24576, "{listed}");
+    let (doc, _, len) = dump("older.img", &[]);
+    assert_eq!(len, 32 << 20);
+    assert_eq!(doc["volumes"][0]["sha256"], FIXTURE_SHA256, "{doc}");
+    // And neither of the two sizes is taken from a record that gives a
+    // third.
+    for c in older["candidates"].as_array_mut().unwrap() {
+        if c["id"] == id {
+            c["implied_size"] = (claimed_size - 8192).into();
+        }
+    }
+    std::fs::write(&index_path, serde_json::to_vec(&older).unwrap()).unwrap();
+    let (code, _, err) = run(&["list", &carve_s]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(&format!(
+            "implied_size is {}, and the dnode in the same record says 24576",
+            claimed_size - 8192
+        )),
+        "{err}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

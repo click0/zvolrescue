@@ -343,7 +343,7 @@ pub struct Owner {
 pub fn load_index(dir: &Path) -> Result<Index, String> {
     let path = dir.join(INDEX);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let index: Index = serde_json::from_str(&text)
+    let mut index: Index = serde_json::from_str(&text)
         .map_err(|e| format!("{}: not a carve index: {e}", path.display()))?;
     if index.index_version != INDEX_VERSION {
         return Err(format!(
@@ -352,10 +352,14 @@ pub fn load_index(dir: &Path) -> Result<Index, String> {
             index.index_version
         ));
     }
-    for c in &index.candidates {
-        c.dnode()
-            .and_then(|d| c.against(&d))
+    for c in &mut index.candidates {
+        let d = c
+            .dnode()
+            .and_then(|d| c.against(&d).map(|()| d))
             .map_err(|e| format!("{}: {}: {e}", path.display(), c.id))?;
+        // An index of a build that sized a dnode by its largest block
+        // id alone is read as this one writes it.
+        c.implied_size = Profile::implied_size(&d);
     }
     Ok(index)
 }
@@ -382,6 +386,15 @@ impl Candidate {
     /// that says of its dnode what the dnode does not is not one a scan
     /// wrote.
     fn against(&self, d: &DnodePhys) -> Result<(), String> {
+        // The size as it is written now, held to the blocks the dnode's
+        // tree addresses, or as it was before that: the largest block
+        // id alone. The two differ for a damaged dnode only, and an
+        // index holding one is still an index a scan wrote.
+        let implied = if self.implied_size == Profile::claimed_size(d) {
+            self.implied_size
+        } else {
+            Profile::implied_size(d)
+        };
         let said = [
             (
                 "dnode_type_code",
@@ -391,7 +404,7 @@ impl Candidate {
             ("volblocksize", self.volblocksize, d.datablksz()),
             ("levels", u64::from(self.levels), u64::from(d.nlevels)),
             ("maxblkid", self.maxblkid, d.maxblkid),
-            ("implied_size", self.implied_size, Profile::implied_size(d)),
+            ("implied_size", self.implied_size, implied),
             ("birth", self.birth, Profile::birth(d)),
         ];
         match said.iter().find(|(_, record, dnode)| record != dnode) {

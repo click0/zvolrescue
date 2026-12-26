@@ -296,12 +296,21 @@ impl Profile {
         *self == Profile::default()
     }
 
-    /// Size a dnode implies: one more block than the largest block id.
+    /// Size a dnode implies: one more block than the largest block id,
+    /// and no more blocks than its tree addresses
+    /// ([`DnodePhys::blocks`]).
     ///
     /// It is what the dnode says, not what a `zvol_prop` ZAP would say,
     /// so it is an estimate — a volume whose tail was never written is
     /// smaller here than it was created.
     pub fn implied_size(d: &DnodePhys) -> u64 {
+        d.datablksz().saturating_mul(d.blocks())
+    }
+
+    /// The size the largest block id alone gives, whatever the tree
+    /// addresses: what [`implied_size`](Self::implied_size) was before
+    /// it was held to the tree, and what an index written then records.
+    pub fn claimed_size(d: &DnodePhys) -> u64 {
         d.datablksz().saturating_mul(d.maxblkid.saturating_add(1))
     }
 
