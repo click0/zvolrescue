@@ -58,7 +58,8 @@ env:
 jobs:
   ubuntu-kernel:
     name: Ubuntu LTS, in-tree OpenZFS (${{ matrix.runner }} runner kernel)
-    if: ${{ !github.event.inputs.only || contains(github.event.inputs.only, 'ubuntu') }}
+    # A word of `only`, not a part of one: `sat-ubuntu18` is the satellite's.
+    if: ${{ !github.event.inputs.only || contains(format(' {0} ', github.event.inputs.only), ' ubuntu ') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -525,6 +526,8 @@ jobs:
           vm freebsd '{"sat":"freebsd","os":"freebsd","release":"15"}'
           vm freebsd14 '{"sat":"freebsd14","os":"freebsd","release":"14"}'
           vm debian12 '{"sat":"debian12","os":"debian","release":"12","codename":"bookworm"}'
+          vm ubuntu20 '{"sat":"ubuntu20","os":"ubuntu","release":"20.04","codename":"focal"}'
+          vm ubuntu18 '{"sat":"ubuntu18","os":"ubuntu","release":"18.04","codename":"bionic"}'
           echo "vms=[$vms]" | tee -a "$GITHUB_OUTPUT"
 
   satellites:
@@ -649,12 +652,14 @@ jobs:
   # The satellites made on other systems (stage 3), each in a VM with the
   # OpenZFS that system ships: FreeBSD 15 and 14 with the one in their
   # base, on GPT partitions as their installer lays them out, and Debian
-  # 12 with its zfs-dkms. The VM makes the pool and captures the oracle;
-  # the members and the oracle come back to the runner, where the
-  # manifests that name the pool are run as for any satellite.
-  # `only: sat-freebsd`, `sat-freebsd14`, `sat-debian12`, or satellites.
+  # 12 with its zfs-dkms; Ubuntu 20.04 and 18.04 with the ZFS on Linux
+  # in their kernels, 0.8 and 0.7 (stage 5). The VM makes the pool and
+  # captures the oracle; the members and the oracle come back to the
+  # runner, where the manifests that name the pool are run as for any
+  # satellite. `only: sat-freebsd`, `sat-freebsd14`, `sat-debian12`,
+  # `sat-ubuntu20`, `sat-ubuntu18`, or satellites.
   satellite-vm:
-    name: Satellite ${{ matrix.sat }}, made on ${{ matrix.os == 'freebsd' && 'FreeBSD' || 'Debian' }} ${{ matrix.release }} with its own OpenZFS, and its manifests
+    name: Satellite ${{ matrix.sat }}, made on ${{ matrix.os == 'freebsd' && 'FreeBSD' || matrix.os == 'ubuntu' && 'Ubuntu' || 'Debian' }} ${{ matrix.release }} with its own OpenZFS, and its manifests
     needs: satellite-list
     if: ${{ needs.satellite-list.outputs.vms != '[]' }}
     runs-on: ubuntu-24.04
@@ -665,6 +670,8 @@ jobs:
     env:
       SAT: ${{ matrix.sat }}
       TAG: sat-${{ matrix.sat }}-v1
+      # The guest's own user, as its cloud image names it.
+      GUEST: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
@@ -692,7 +699,7 @@ jobs:
             cp sat-build.log sat-exit.txt satout/
             true
       - name: QEMU with KVM
-        if: matrix.os == 'debian'
+        if: matrix.os != 'freebsd'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage openssh-client
@@ -700,20 +707,28 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
-      - name: A Debian ${{ matrix.release }} cloud image, and a seed that lets us in
-        if: matrix.os == 'debian'
+      - name: A cloud image of ${{ matrix.os }} ${{ matrix.release }}, and a seed that lets us in
+        if: matrix.os != 'freebsd'
         run: |
           mkdir -p vm && cd vm
-          base=https://cloud.debian.org/images/cloud/${{ matrix.codename }}/latest
-          curl -sSL -o disk.qcow2 "$base/debian-${{ matrix.release }}-genericcloud-amd64.qcow2"
-          curl -sSL "$base/SHA512SUMS" | grep ' debian-${{ matrix.release }}-genericcloud-amd64.qcow2$' | sed 's/ .*//; s/$/  disk.qcow2/' | sha512sum -c -
+          case "$GUEST" in
+            debian)
+              base=https://cloud.debian.org/images/cloud/${{ matrix.codename }}/latest
+              img=debian-${{ matrix.release }}-genericcloud-amd64.qcow2; sums=SHA512SUMS; sum=sha512sum ;;
+            ubuntu)
+              base=https://cloud-images.ubuntu.com/releases/${{ matrix.codename }}/release
+              img=ubuntu-${{ matrix.release }}-server-cloudimg-amd64.img; sums=SHA256SUMS; sum=sha256sum ;;
+          esac
+          curl -sSL -o disk.qcow2 "$base/$img"
+          # `<sum>  <name>` in Debian's list, `<sum> *<name>` in Ubuntu's.
+          curl -sSL "$base/$sums" | awk -v f="$img" '$2 == f || $2 == "*" f { print $1 "  disk.qcow2" }' | $sum -c -
           qemu-img resize disk.qcow2 24G
           ssh-keygen -q -N '' -t ed25519 -f key
           printf 'instance-id: sat-1\nlocal-hostname: sat\n' > meta-data
           {
             echo '#cloud-config'
             echo 'users:'
-            echo '  - name: debian'
+            echo "  - name: $GUEST"
             echo '    sudo: ALL=(ALL) NOPASSWD:ALL'
             echo '    shell: /bin/bash'
             echo '    ssh_authorized_keys:'
@@ -729,15 +744,15 @@ jobs:
             -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0 \
             -display none -serial file:serial.log -daemonize -pidfile qemu.pid
           for i in $(seq 1 120); do
-            if ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 -i key -p 2222 debian@127.0.0.1 true 2>/dev/null; then echo "ssh up after $((i*5)) s"; break; fi
+            if ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 -i key -p 2222 "$GUEST@127.0.0.1" true 2>/dev/null; then echo "ssh up after $((i*5)) s"; break; fi
             sleep 5
           done
-          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -p 2222 debian@127.0.0.1 'uname -r; cat /etc/os-release | head -2; df -h / | tail -1'
+          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -p 2222 "$GUEST@127.0.0.1" 'uname -r; cat /etc/os-release | head -2; df -h / | tail -1'
       - name: zfs-dkms in the guest
         if: matrix.os == 'debian'
         run: |
           cd vm
-          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -p 2222 debian@127.0.0.1 'bash -s' <<'EOF'
+          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -p 2222 "$GUEST@127.0.0.1" 'bash -s' <<'EOF'
           set -e
           export DEBIAN_FRONTEND=noninteractive
           sudo sed -i 's/^Components:.*/Components: main contrib non-free-firmware/' /etc/apt/sources.list.d/debian.sources
@@ -747,17 +762,37 @@ jobs:
           zfs version
           ls -l /dev/zfs
           EOF
+      - name: The guest kernel's own ZFS, and its tools
+        if: matrix.os == 'ubuntu'
+        run: |
+          cd vm
+          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -p 2222 "$GUEST@127.0.0.1" 'bash -s' <<'EOF'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          # The module is the kernel's as the image has it: nothing is
+          # upgraded. The image's own first-boot upgrades hold the
+          # package lock for a while: a few tries.
+          apt() { for i in $(seq 1 30); do sudo -E apt-get "$@" && return 0; sleep 10; done; return 1; }
+          cloud-init status --wait || true
+          apt update -qq
+          apt install -y -qq --no-install-recommends zfsutils-linux python3 openssl zstd attr
+          sudo modprobe zfs
+          cat /sys/module/zfs/version
+          zfs version 2>/dev/null || true
+          python3 --version; zstd --version
+          ls -l /dev/zfs
+          EOF
       - name: The satellite in the guest
-        if: matrix.os == 'debian'
+        if: matrix.os != 'freebsd'
         run: |
           cd vm
           SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -p 2222"
-          scp -q -r -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -P 2222 ../tests/golden debian@127.0.0.1:/var/tmp/golden
+          scp -q -r -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i key -P 2222 ../tests/golden "$GUEST@127.0.0.1:/var/tmp/golden"
           mkdir -p ../satout
           set +e
-          $SSH debian@127.0.0.1 "sudo sh /var/tmp/golden/build-satellite.sh /var/tmp/sat $SAT $TAG" > ../satout/sat-build.log 2>&1
+          $SSH "$GUEST@127.0.0.1" "sudo sh /var/tmp/golden/build-satellite.sh /var/tmp/sat $SAT $TAG" > ../satout/sat-build.log 2>&1
           echo $? > ../satout/sat-exit.txt
-          $SSH debian@127.0.0.1 'cd /var/tmp/sat && sudo tar cf - oracle release IMAGE.md' | tar xf - -C ../satout
+          $SSH "$GUEST@127.0.0.1" 'cd /var/tmp/sat && sudo tar cf - oracle release IMAGE.md' | tar xf - -C ../satout
           cp serial.log ../satout/ 2>/dev/null
           true
       - name: The satellite, and its oracle from that system's OpenZFS

@@ -25,6 +25,16 @@ command -v zstd >/dev/null || die "zstd not found"
 command -v python3 >/dev/null || die "python3 not found (zdb-layout.py writes the layout)"
 if command -v sha256sum >/dev/null; then SHA="sha256sum"; else SHA="sha256 -r"; fi
 sha() { $SHA "$1" | awk '{print $1}'; }
+# What OpenZFS this is: `zfs version` says, since 0.8.1; before it, the
+# module's own word for itself.
+zfs_version() {
+    v=$(zfs version 2>/dev/null | head -1)
+    [ -n "$v" ] || v="zfs-$(cat /sys/module/zfs/version 2>/dev/null)"
+    echo "$v"
+}
+# Encryption is OpenZFS 0.8's: a `zfs` before it knows no such property,
+# and refuses a list that names one.
+has_encryption() { zfs get -H -o value encryption "$POOL" >/dev/null 2>&1; }
 sums() { # sums DIR > list: `<sha256>  <name>` of every member image in DIR
     ( cd "$1" && for f in *.img; do printf '%s  %s\n' "$(sha "$f")" "$f"; done )
 }
@@ -141,7 +151,9 @@ before_destroy() { # before_destroy DATASET
 # devices read is not always what is on the members.
 oracle_imported() {
     zpool status -v "$POOL" > "$OUT/oracle/zpool-status.txt"
-    zfs list -r -t all -o name,type,guid,creation,used,refer,volsize,volblocksize,checksum,compression,encryption,keyformat -H "$POOL" > "$OUT/oracle/zfs-list.txt"
+    cols=name,type,guid,creation,used,refer,volsize,volblocksize,checksum,compression
+    if has_encryption; then cols=$cols,encryption,keyformat; fi
+    zfs list -r -t all -o "$cols" -H "$POOL" > "$OUT/oracle/zfs-list.txt"
     zfs get -r -H -o name,property,value all "$POOL" > "$OUT/oracle/zfs-get-all.txt"
     zdb -d "$POOL" > "$OUT/oracle/datasets.txt"
     zdb -C "$POOL" > "$OUT/oracle/zdb-C.txt"
@@ -223,8 +235,11 @@ oracle_exported() {
         forced=""
         zpool import -d "$SEARCH" -o readonly=on -o cachefile=none -R "$ALT" -N "$POOL" ||
             { forced=" -f"; zpool import -f -d "$SEARCH" -o readonly=on -o cachefile=none -R "$ALT" -N "$POOL"; }
-        zfs list -H -t filesystem,volume -r -o name,encryptionroot,keyformat "$POOL" |
-            awk -F'\t' '$1 == $2 && $3 != "none" { print $1, $3 }' > "$OUT/roots.txt"
+        : > "$OUT/roots.txt"
+        if has_encryption; then
+            zfs list -H -t filesystem,volume -r -o name,encryptionroot,keyformat "$POOL" |
+                awk -F'\t' '$1 == $2 && $3 != "none" { print $1, $3 }' > "$OUT/roots.txt"
+        fi
         while read -r root format; do
             case $format in raw) file=raw.key ;; passphrase) file=passphrase.txt ;; *) file=$format.key ;; esac
             zfs load-key -L "file://$OUT/oracle/keys/$file" "$root"
@@ -265,7 +280,8 @@ EOF
             echo
             echo "builder: tests/golden/$BUILDER of zvolrescue (tests/golden/capture-files.py), right after the export"
             echo "host:    $(uname -srm)"
-            echo "openzfs: $(zfs version 2>/dev/null | tr '\n' ' ')"
+            v=$(zfs version 2>/dev/null | tr '\n' ' ')
+            echo "openzfs: ${v:-$(zfs_version)}"
             echo "import:  zpool import -d ${SEARCH#$OUT/} -o readonly=on -o cachefile=none -R ALTROOT -N$forced $POOL"
             echo "keys:    zfs load-key -L file://oracle/keys/... for each encryption root"
             echo "mounts:  each filesystem alone, mount -t zfs -o ro$([ "$os" = Linux ] && echo ,zfsutil), its snapshots under .zfs/snapshot"

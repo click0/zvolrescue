@@ -31,6 +31,12 @@
 #   debian12    a mirror beside a raidz2 made by OpenZFS 2.1, with an
 #               encrypted volume, one of zstd and one of gang blocks
 #               (run on Debian 12, its zfs-dkms)
+#   ubuntu20    a mirror beside a raidz2 made by ZFS on Linux 0.8, the
+#               first with encryption: volumes of aes-256-ccm under a
+#               passphrase (run on Ubuntu 20.04, its kernel's own)
+#   ubuntu18    a mirror beside a raidz1 made by ZFS on Linux 0.7: before
+#               encryption, device removal and project quotas, a
+#               dataset's header of 2 KiB (run on Ubuntu 18.04)
 #   scale       a pool of thousands of datasets, held out of regular runs
 #   large       a volume of 10 GiB of content ZFS compresses, held out
 #   cryptoff    encrypted datasets with their checksums off, on a mirror
@@ -61,6 +67,9 @@ POOL=sat-$NAME
 SEED=zvolrescue-$POOL-2026
 ASHIFT=12
 CREATE_OPTS=""
+# The pool trims nothing of its members on its own: a property of 0.8
+# and later, which a recipe for an older one empties.
+AUTOTRIM="-o autotrim=off"
 # lz4 is a feature (org.illumos:lz4_compress): a pool without features
 # compresses with lzjb.
 COMPRESSION=lz4
@@ -77,7 +86,7 @@ make_members() { # make_members SIZE NAME...
 }
 create() { # create VDEV-SPEC...: the pool, every satellite alike
     # shellcheck disable=SC2086
-    zpool create -f -o ashift=$ASHIFT -o autotrim=off $CREATE_OPTS -O compression=$COMPRESSION -O snapdev=visible \
+    zpool create -f -o ashift=$ASHIFT $AUTOTRIM $CREATE_OPTS -O compression=$COMPRESSION -O snapdev=visible \
         "$POOL" "$@"
 }
 
@@ -92,7 +101,7 @@ wait_vols() { for v in $VOLS; do wait_dev "$(zvol_dev "$POOL/$v")"; done; }
 
 kind_of() {
     case $1 in
-        vm/disk-8k|vm/disk-small|vm/disk-sync|vm/disk-zstd|enc/disk-off-lz4) echo text ;;
+        vm/disk-8k|vm/disk-small|vm/disk-sync|vm/disk-zstd|vm/disk-gzip|vm/disk-4k|enc/disk-lz4|enc/disk-off-lz4) echo text ;;
         *) echo stream ;;
     esac
 }
@@ -383,7 +392,7 @@ recipe_freebsd() {
 # sets above were made by the newest one, told to hold back. These are
 # made by the old code itself, on the systems that still ship it.
 openzfs_is() { # openzfs_is MAJOR.MINOR: or the build is not the satellite it says
-    v=$(zfs version 2>/dev/null | head -1)
+    v=$(zfs_version)
     case $v in zfs-"$1".*) ;; *) die "$NAME is made by OpenZFS $1, and this is $v" ;; esac
 }
 recipe_freebsd14() {
@@ -423,6 +432,52 @@ recipe_debian12() {
         n=$(zdbe -bb "$POOL" 2>/dev/null | awk '/ganged count:/ { print $3; exit }')
         say "gang block pointers in the pool, as zdb -bb counts them: ${n:-not counted}"
         [ "${n:-0}" -gt 0 ] || die "no gang block in the pool: ganging was not forced"
+    }
+}
+# Made by the ZFS on Linux of before OpenZFS 2.0 (stage 5), in the
+# kernels of the Ubuntu releases that shipped it. 0.8 is the first with
+# encryption.
+recipe_ubuntu20() {
+    [ "$os" = Linux ] || die "the ubuntu20 satellite is made on Ubuntu 20.04 (the ZFS in its kernel)"
+    openzfs_is 0.8
+    DESCRIPTION="A mirror beside a raidz2 made on $(. /etc/os-release && echo "$PRETTY_NAME") with the ZFS on Linux in its kernel ($(zfs_version)): the pool, its features and every block of it as the code of 2020 wrote them — the first release with encryption, device removal, allocation classes and project quotas, and the last before OpenZFS 2.0. Beside every satellite's datasets, \`vm/disk-gzip\` (8K blocks, gzip), and under \`enc\` (aes-256-ccm, under a passphrase) \`enc/disk\` (16K blocks, sha256) and \`enc/disk-lz4\` (8K blocks, lz4). The passphrase is in \`keys/\`."
+    ALL="mirror-0a mirror-0b raidz2-0 raidz2-1 raidz2-2 raidz2-3"
+    make_members 256M $ALL
+    create mirror $(paths mirror-0a mirror-0b) raidz2 $(paths raidz2-0 raidz2-1 raidz2-2 raidz2-3)
+    common_datasets
+    printf '%s\n' "satellite passphrase for tests" > "$OUT/oracle/keys/passphrase.txt"
+    zfs create -o encryption=aes-256-ccm -o keyformat=passphrase -o keylocation="file://$OUT/oracle/keys/passphrase.txt" "$POOL/enc"
+    zfs create -s -V 24M -b 16K -o checksum=sha256 -o compression=off "$POOL/enc/disk"
+    zfs create -s -V 24M -b 8K  -o checksum=fletcher4 -o compression=lz4 "$POOL/enc/disk-lz4"
+    zfs create -s -V 24M -b 8K  -o checksum=fletcher4 -o compression=gzip "$POOL/vm/disk-gzip"
+    VOLS="$VOLS enc/disk enc/disk-lz4 vm/disk-gzip"
+    initial_fill
+    HISTORY_NOTE="\`enc/disk\`, \`enc/disk-lz4\` and \`vm/disk-gzip\` filled and written to with the others."
+    rounds 0 3
+    feature_active encryption
+}
+recipe_ubuntu18() {
+    [ "$os" = Linux ] || die "the ubuntu18 satellite is made on Ubuntu 18.04 (the ZFS in its kernel)"
+    openzfs_is 0.7
+    DESCRIPTION="A mirror beside a raidz1 made on $(. /etc/os-release && echo "$PRETTY_NAME") with the ZFS on Linux in its kernel ($(zfs_version)): the pool, its features and every block of it as the code of 2017 wrote them, before encryption, device removal, allocation classes and project quotas. A dataset's header is of 2 KiB here, where every later release writes 4, and the pool's space maps are of the first version. Beside every satellite's datasets, \`vm/disk-gzip\` (8K blocks, gzip) and \`vm/disk-4k\` (4K blocks, lz4)."
+    AUTOTRIM=""
+    ALL="mirror-0a mirror-0b raidz1-0 raidz1-1 raidz1-2"
+    make_members 256M $ALL
+    create mirror $(paths mirror-0a mirror-0b) raidz1 $(paths raidz1-0 raidz1-1 raidz1-2)
+    common_datasets
+    zfs create -s -V 24M -b 8K -o checksum=fletcher4 -o compression=gzip "$POOL/vm/disk-gzip"
+    zfs create -s -V 24M -b 4K -o checksum=fletcher4 -o compression=lz4 "$POOL/vm/disk-4k"
+    VOLS="$VOLS vm/disk-gzip vm/disk-4k"
+    initial_fill
+    HISTORY_NOTE="\`vm/disk-gzip\` and \`vm/disk-4k\` filled and written to with the others."
+    rounds 0 3
+    # Or the build is not the satellite it says: every dataset's header,
+    # the MOS's among them, as zdb printed its block pointer.
+    after_export() {
+        n=$(grep -c '^Dataset .* size=800L/' "$OUT/oracle/zdb-dddd.txt" || true)
+        big=$(grep -c '^Dataset .* size=1000L/' "$OUT/oracle/zdb-dddd.txt" || true)
+        say "dataset headers of 2 KiB: $n, of 4 KiB: $big"
+        [ "$n" -gt 0 ] && [ "$big" = 0 ] || die "the datasets' headers are not of 2 KiB"
     }
 }
 # At scale (stage 3): thousands of datasets, for what reading them takes.
@@ -879,8 +934,8 @@ freebsd_detach() {
 
 # ---------------------------------------------------------------- build
 case $NAME in
-    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang|parity|freebsd14|debian12|stripe|mirror3|hole|v28a9) ;;
-    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang parity freebsd14 debian12 stripe mirror3 hole v28a9)" ;;
+    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang|parity|freebsd14|debian12|stripe|mirror3|hole|v28a9|ubuntu20|ubuntu18) ;;
+    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang parity freebsd14 debian12 stripe mirror3 hole v28a9 ubuntu20 ubuntu18)" ;;
 esac
 MAP=""
 say "$POOL ($TAG)"
@@ -908,7 +963,7 @@ release_sums
 {
     echo "# Satellite \`$POOL\` ($TAG)"
     echo
-    echo "Built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -srm) with $(zpool version 2>/dev/null | head -1)."
+    echo "Built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -srm) with $(zfs_version)."
     echo
     echo "$DESCRIPTION"
     echo

@@ -725,6 +725,16 @@ class Oracle:
             raise Unresolved(f"{role} has no slack: its metaslabs reach L2")
         return [(start, end - start)]
 
+    def volume_named(self, name, manifest_id="a manifest"):
+        """The oracle's name of a volume a manifest's `expect.volumes`
+        names: with the pool's name, as `volumes.sha256` has it, or
+        without, as a manifest names a dataset everywhere else (and as
+        testdata's linter takes it)."""
+        for full in (name, f"{self.pool}/{name}"):
+            if full in self.volumes:
+                return full
+        raise SystemExit(f"{manifest_id}: expect.volumes names {name!r}, and the oracle hashed no such volume at the export")
+
     def key_for(self, dataset):
         """The `--key` spec that unlocks `dataset`, None for a plain one.
         Without a `zfs list` capture every dataset is taken as raw-keyed,
@@ -1255,7 +1265,9 @@ class Oracle:
         group = top["groups"][0]
         kind, ashift = group["kind"], self.ashift_of(vdev)
         roles = top["members"]
-        if kind == "mirror":
+        # A disk that is a top-level vdev by itself holds a block where a
+        # mirror's side does: at its offset, whole.
+        if kind in ("mirror", "file", "disk"):
             return [(r, LABEL_START + offset, asize) for r in roles]
         if kind.startswith("raidz"):
             unit = 1 << ashift
@@ -1757,7 +1769,7 @@ def unverified_blocks(stdout):
 
 def judge_dump(args, oracle, manifest, members, work, assume=(), extra=(), key_mode=None, evidence=None):
     want = manifest["expect"].get("volumes", "all")
-    volumes = list(oracle.volumes) if want == "all" else list(want)
+    volumes = list(oracle.volumes) if want == "all" else [oracle.volume_named(v, manifest.get("id", "a manifest")) for v in want]
     outcomes, redundancy = {}, False
     silent = silent_damage(oracle, manifest)
 
