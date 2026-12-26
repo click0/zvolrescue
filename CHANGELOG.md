@@ -39,6 +39,25 @@ that needed the layout to say a thing it could not.
   removed mirror, the first time it was read through a layout: all of it
   comes back, bit for bit.
 
+### Changed
+
+* **The damage matrix reads every published pool at the ways in its
+  labels do not give.** Thirty-five manifests in `zvolrescue-testdata`:
+  the uberblock rings of every member zeroed and the pool read at the
+  headers `zvolcarve roots` finds, the configuration of every label
+  zeroed and the layout given by hand, and for four pools both at once,
+  every label zeroed whole. The first of them, on the pool of two sector
+  sizes, fails with the `zvolcarve` of v0.9.21 — "no verified
+  uberblocks" — and would have said so before that release. A manifest
+  says "every member" once (`member = "every"`), and the harness writes
+  a layout as an operator would have to: each vdev's own `ashift` where
+  a pool has two, a slot of several devices as the `spare` or
+  `replacing` it is, the place of a removed vdev, a single device by the
+  kind the pool gives it. The layouts it wrote before were right for the
+  golden pool only: one `ashift` for the pool, a raidz of five where two
+  of its slots held two devices each, and no layout at all for a pool
+  with a vdev removed.
+
 ## v0.9.22 — 2026-12-23
 
 **A pool of 512-byte sectors has a way in when its uberblocks are gone,

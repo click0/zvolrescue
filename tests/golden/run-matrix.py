@@ -1092,6 +1092,17 @@ class Oracle:
                 "this harness maps a DVA only inside a single-group top")
         return top
 
+    def ashift_of(self, vdev):
+        """A top-level vdev's ashift: its own, where the oracle recorded
+        each one's (`pool-facts.txt`, from `zdb -C`) — a pool may hold
+        vdevs of several, as `sat-ashift` does, and a block's columns and
+        an uberblock's slot are sized by the vdev's — or the layout's one
+        for the pool."""
+        own = self.pool_facts.get("ashift", [])
+        if isinstance(vdev, int) and 0 <= vdev < len(own):
+            return own[vdev]
+        return self.layout.get("ashift", 12)
+
     def top_kind(self, vdev):
         return self.top(vdev)["groups"][0]["kind"]
 
@@ -1104,9 +1115,9 @@ class Oracle:
         if not m:
             raise Unresolved(f"target {obj}: the block pointer names no size")
         psize = int(m.group(2), 16)
-        unit = 1 << self.layout.get("ashift", 12)
         data = None
         for _, vdev, off, asize in dvas:
+            unit = 1 << self.ashift_of(vdev)
             kind = self.top_kind(vdev)
             if kind == "mirror":
                 role = self.top(vdev)["members"][0]
@@ -1160,7 +1171,7 @@ class Oracle:
         raidz_map_alloc makes."""
         top = self.top(vdev)
         group = top["groups"][0]
-        ashift = self.layout.get("ashift", 12)
+        ashift = self.ashift_of(vdev)
         unit = 1 << ashift
         dcols, nparity, roles = group["count"], group["nparity"], top["members"]
         s = -(-psize // unit)
@@ -1184,7 +1195,7 @@ class Oracle:
         offset — anything else is no answer."""
         top = self.top(vdev)
         group = top["groups"][0]
-        unit = 1 << self.layout.get("ashift", 12)
+        unit = 1 << self.ashift_of(vdev)
         width = group["ndata"] + group["nparity"]
         if asize % width or (asize // width) % unit:
             raise Unresolved(f"a dRAID allocation of {asize} bytes is not {width} columns of whole sectors")
@@ -1242,7 +1253,7 @@ class Oracle:
     def dva_to_physical(self, vdev, offset, asize):
         top = self.top(vdev)
         group = top["groups"][0]
-        kind, ashift = group["kind"], self.layout.get("ashift", 12)
+        kind, ashift = group["kind"], self.ashift_of(vdev)
         roles = top["members"]
         if kind == "mirror":
             return [(r, LABEL_START + offset, asize) for r in roles]
@@ -1357,7 +1368,8 @@ def apply_damage(oracle, manifest, work, rng):
                     # A newer txg than any the pool reached, sealed as
                     # ZFS would have sealed it, pointing at nothing.
                     frm, to, index = forge_uberblock(
-                        f, off, length, int(pat.split(":")[1]), oracle.layout.get("ashift", 12))
+                        f, off, length, int(pat.split(":")[1]),
+                        oracle.ashift_of(oracle.layout["members"][role]["top"]))
                     forged[(role, frm, to, index)] = forged.get((role, frm, to, index), 0) + 1
                 elif pat.startswith("grow:"):
                     # The partition re-created larger: the same bytes,
@@ -1502,17 +1514,52 @@ def layout_hints(oracle, paths, missing, order="as-is"):
     `--hints` takes: what an operator who knew the pool would write.
     A member not given is `null`. `order = "reversed"` turns every raidz
     and dRAID group the other way round, which `--search-order` is then
-    to put right; a mirror has no order to get wrong."""
+    to put right; a mirror has no order to get wrong. A slot that holds
+    more devices than one — a disk and the hot spare standing in for it,
+    a disk and the one replacing it — is written as the vdev it is,
+    `spare` or `replacing`, with its devices in the slot's order; a
+    top-level vdev of one device by the kind the pool gives it (`file`,
+    `disk`); the place of one taken out of the pool (`hole`,
+    `indirect`) as that place, with no member; and each vdev's ashift
+    where it is not the pool's."""
     ngroups = []
     zc = os.path.join(oracle.dir, "zdb-C.txt")
     if os.path.exists(zc):
         ngroups = [int(m) for m in re.findall(r"draid_ngroups:\s*(\d+)", open(zc).read())]
     tops = []
+    pool_ashift = oracle.layout.get("ashift", 12)
     for top in sorted(oracle.layout["tops"], key=lambda t: t["index"]):
-        group = top["groups"][0]
         kind = top["kind"]
-        members = [None if r in missing else paths[r] for r in top["members"]]
+        if not top["groups"]:
+            # A vdev taken out of the pool (`zpool remove`): its place
+            # in the order stays, so that the vdevs after it keep the
+            # ids a block pointer names them by, and holds no member.
+            if kind not in ("hole", "indirect"):
+                raise Unresolved(f"top-level vdev {top['index']} is {kind!r} and has no member: no vdev --hints can state")
+            tops.append({"kind": kind})
+            continue
+        group = top["groups"][0]
+        given = lambda r: None if r in missing else paths[r]  # noqa: E731
+        members = [given(r) for r in top["members"]]
+        # A slot of several devices, as the vdev it is.
+        slots = top.get("slot_devices", {})
+        children = None
+        if slots:
+            children = []
+            for r in top["members"]:
+                if r in slots:
+                    devices = [r] + list(slots[r])
+                    slot_kind = oracle.layout["members"][slots[r][0]].get("slot_kind", "replacing")
+                    if all(d in missing for d in devices):
+                        raise Unresolved(f"every device of the slot {r} is absent: --hints wants one of a vdev's given")
+                    children.append({"kind": slot_kind, "members": [given(d) for d in devices]})
+                else:
+                    children.append({"kind": "disk", "members": [given(r)]})
         hint = {}
+        # A vdev whose sectors are not the pool's says its own: one
+        # ashift for a pool of two reads the other's columns wrong.
+        if oracle.ashift_of(top["index"]) != pool_ashift:
+            hint["ashift"] = oracle.ashift_of(top["index"])
         if kind == "mirror":
             hint["kind"] = "mirror"
         elif kind.startswith("raidz"):
@@ -1523,12 +1570,16 @@ def layout_hints(oracle, paths, missing, order="as-is"):
             hint.update(kind="draid", nparity=group["nparity"], draid_ndata=group["ndata"],
                         draid_nspares=group["nspares"], draid_ngroups=ngroups.pop(0))
         else:
-            hint["kind"] = "disk"
+            hint["kind"] = kind if kind in ("disk", "file") else "disk"
         if order == "reversed" and hint["kind"] in ("raidz", "draid"):
             members = members[::-1]
-        hint["members"] = members
+            children = children[::-1] if children else children
+        if children:
+            hint["children"] = children
+        else:
+            hint["members"] = members
         tops.append(hint)
-    return {"name": oracle.pool, "ashift": oracle.layout.get("ashift", 12), "tops": tops}
+    return {"name": oracle.pool, "ashift": pool_ashift, "tops": tops}
 
 
 def refusal(returncode, stderr):
@@ -3431,6 +3482,32 @@ def for_this_image(oracle, manifest):
     return manifest.get("image", oracle.pool) in (oracle.pool, oracle.layout.get("image_tag"))
 
 
+def every_member(oracle, manifest):
+    """A manifest with each damage that names `member = "every"` written
+    out, one for each member of the pool in the layout's order: the same
+    range and pattern on all of them — every member's rings, every
+    member's configuration — which a pool of ten members says once
+    instead of ten times, and a manifest need not be rewritten for.
+
+    >>> o = type("O", (), {"roles": ["a", "b"]})()
+    >>> m = {"id": "x", "damage": [{"member": "every", "range": "label:all/rings", "pattern": "zeros"},
+    ...                            {"member": "b", "pattern": "missing"}]}
+    >>> [(d["member"], d["pattern"]) for d in every_member(o, m)["damage"]]
+    [('a', 'zeros'), ('b', 'zeros'), ('b', 'missing')]
+    >>> m["damage"][0]["member"], every_member(o, {"id": "y"})
+    ('every', {'id': 'y'})
+    """
+    if not any(d.get("member") == "every" for d in manifest.get("damage", [])):
+        return manifest
+    damage = []
+    for d in manifest["damage"]:
+        if d.get("member") == "every":
+            damage += [dict(d, member=role) for role in oracle.roles]
+        else:
+            damage.append(d)
+    return dict(manifest, damage=damage)
+
+
 def needs(oracle, manifests):
     """The release files the given manifests need of the oracle's image.
 
@@ -3528,8 +3605,15 @@ def run_case(args, oracle, manifest, rng):
             if recovery["hints"] != "layout":
                 raise ValueError(f"hints {recovery['hints']!r}: the harness gives `layout`, the oracle's")
             hints_file = os.path.join(work, "layout.hints")
+            try:
+                layout = layout_hints(oracle, paths, missing_roles, recovery.get("order", "as-is"))
+            except Unresolved as e:
+                # A layout --hints cannot state is no case: said, and
+                # nothing run on a layout that is not the pool's.
+                result.update(actual="n/a", verdict="n/a", notes=[str(e)], inputs_unchanged=True)
+                return result
             with open(hints_file, "w") as f:
-                json.dump(layout_hints(oracle, paths, missing_roles, recovery.get("order", "as-is")), f, indent=1)
+                json.dump(layout, f, indent=1)
             extra += ["--hints", hints_file]
             result["notes"].append("hints from the oracle's layout"
                                    + (", every raidz and dRAID group reversed" if recovery.get("order") == "reversed" else ""))
@@ -3714,7 +3798,7 @@ def main():
         if not for_this_image(oracle, manifest):
             elsewhere.append(manifest)
             continue
-        selected.append(manifest)
+        selected.append(every_member(oracle, manifest))
     if args.print_needs:
         print("\n".join(needs(oracle, selected)))
         return
