@@ -60,7 +60,27 @@ jobs:
           TESTDATA_TOKEN: ${{ secrets.TESTDATA_TOKEN }}
         run: |
           test -n "$TESTDATA_TOKEN" || { echo "::error::no TESTDATA_TOKEN in this repository's Actions secrets: a fine-grained token for $TESTDATA with Contents read and write (the header of this workflow says how)"; exit 1; }
-          GH_TOKEN=$TESTDATA_TOKEN gh api "repos/$TESTDATA" -q .full_name || { echo "::error::TESTDATA_TOKEN cannot read $TESTDATA"; exit 1; }
+          # What GitHub says of the token, with the response's headers:
+          # one it accepts comes with the day it stops being accepted.
+          if GH_TOKEN=$TESTDATA_TOKEN gh api -i "repos/$TESTDATA" > probe.txt 2> probe.err; then
+            exp=$(tr -d '\r' < probe.txt | awk -F': ' 'tolower($1) == "github-authentication-token-expiration" { print $2 }')
+            echo "TESTDATA_TOKEN reads $TESTDATA; it expires: ${exp:-never, or GitHub did not say}" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            # A token GitHub does not know (401) is most often not the
+            # token: the one stored before, or one pasted with something
+            # around it. What can be said of the secret without saying
+            # it: how long it is, how it begins, and whether it holds a
+            # character no token has.
+            case $TESTDATA_TOKEN in
+              github_pat_*) kind="begins github_pat_, as a fine-grained token does" ;;
+              ghp_*) kind="begins ghp_, as a classic token does" ;;
+              *) kind="does not begin as a personal access token does (github_pat_ or ghp_)" ;;
+            esac
+            odd=no
+            case $TESTDATA_TOKEN in *[!A-Za-z0-9_]*) odd=yes ;; esac
+            echo "::error::TESTDATA_TOKEN cannot read $TESTDATA: $(tail -n 1 probe.err). The secret as stored is ${#TESTDATA_TOKEN} characters long and $kind; a character no token has (a space, a line end, a quote) in it: $odd"
+            exit 1
+          fi
 
       - name: The artifact, from the run that built and judged the image
         env:
