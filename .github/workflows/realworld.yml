@@ -916,6 +916,10 @@ jobs:
           - { tag: sat-parity-v1, oracle: sat-parity-v1 }
           - { tag: sat-freebsd14-v1, oracle: sat-freebsd14 }
           - { tag: sat-debian12-v1, oracle: sat-debian12 }
+          - { tag: sat-stripe-v1, oracle: sat-stripe }
+          - { tag: sat-mirror3-v1, oracle: sat-mirror3 }
+          - { tag: sat-hole-v1, oracle: sat-hole }
+          - { tag: sat-v28a9-v1, oracle: sat-v28a9 }
           - { tag: sat-scale-v1, oracle: sat-scale, held: true }
           - { tag: sat-large-v1, oracle: sat-large, held: true, room: true }
     env:
