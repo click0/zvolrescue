@@ -230,98 +230,6 @@ pub mod encode {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::encode::{dsl_dataset, dsl_dir};
-    use super::*;
-
-    /// The background-destroy queue's header, in either byte order: its
-    /// third word is the bytes still to free.
-    #[test]
-    fn a_bptree_header_says_what_it_still_holds() {
-        for endian in [Endian::Little, Endian::Big] {
-            let mut b = Vec::new();
-            for w in [0u64, 2, 33_980_416, 33_980_416, 33_554_432] {
-                b.extend_from_slice(&match endian {
-                    Endian::Little => w.to_le_bytes(),
-                    Endian::Big => w.to_be_bytes(),
-                });
-            }
-            let t = BptreePhys::parse(&b, endian).unwrap();
-            assert_eq!((t.begin, t.end, t.bytes), (0, 2, 33_980_416));
-            assert!(BptreePhys::parse(&b[..32], endian).is_err());
-        }
-    }
-    use crate::blkptr::encode::Builder;
-
-    #[test]
-    fn dir_roundtrip() {
-        let d = DslDirPhys {
-            creation_time: 1_700_000_000,
-            head_dataset_obj: 54,
-            parent_obj: 2,
-            child_dir_zapobj: 55,
-            props_zapobj: 56,
-            used_bytes: 1 << 30,
-            used_breakdown: [1, 2, 3, 4, 5],
-            clones: 99,
-            ..Default::default()
-        };
-        let raw = dsl_dir(&d);
-        assert_eq!(DslDirPhys::parse(&raw, Endian::Little).unwrap(), d);
-        assert!(matches!(
-            DslDirPhys::parse(&raw[..100], Endian::Little),
-            Err(ParseError::Truncated { .. })
-        ));
-    }
-
-    #[test]
-    fn dataset_roundtrip() {
-        let bp = Builder::new()
-            .dva(0, 0, 0x8000, 4096, false)
-            .sizes(4096, 4096)
-            .props(2, 7, 11, 0)
-            .births(0, 500, 1)
-            .bytes(Endian::Little);
-        let d = DslDatasetPhys {
-            dir_obj: 53,
-            prev_snap_obj: 70,
-            prev_snap_txg: 400,
-            next_snap_obj: 0,
-            snapnames_zapobj: 57,
-            num_children: 1,
-            creation_time: 1_700_000_000,
-            creation_txg: 100,
-            deadlist_obj: 58,
-            referenced_bytes: 10,
-            compressed_bytes: 11,
-            uncompressed_bytes: 12,
-            unique_bytes: 13,
-            fsid_guid: 14,
-            guid: 0xabcd,
-            flags: 0,
-            bp: BlkPtr::parse(&bp, Endian::Little).unwrap(),
-            next_clones_obj: 0,
-            props_obj: 0,
-            userrefs_obj: 0,
-        };
-        let raw = dsl_dataset(&d);
-        let parsed = DslDatasetPhys::parse(&raw, Endian::Little).unwrap();
-        assert_eq!(parsed, d);
-        assert!(!parsed.is_snapshot());
-        assert_eq!(parsed.bp.dva[0].offset, 0x8000);
-        assert_eq!(parsed.bp.birth, 500);
-        let snap = DslDatasetPhys {
-            next_snap_obj: 54,
-            ..d
-        };
-        assert!(DslDatasetPhys::parse(&dsl_dataset(&snap), Endian::Little)
-            .unwrap()
-            .is_snapshot());
-        assert!(DslDatasetPhys::parse(&raw[..200], Endian::Little).is_err());
-    }
-}
-
 /// `bpobj_phys_t`: the header of a block-pointer object.
 ///
 /// A bpobj is where ZFS puts blocks it has finished with but has not
@@ -437,5 +345,97 @@ impl DeadlistPhys {
             comp: at(8),
             uncomp: at(16),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode::{dsl_dataset, dsl_dir};
+    use super::*;
+
+    /// The background-destroy queue's header, in either byte order: its
+    /// third word is the bytes still to free.
+    #[test]
+    fn a_bptree_header_says_what_it_still_holds() {
+        for endian in [Endian::Little, Endian::Big] {
+            let mut b = Vec::new();
+            for w in [0u64, 2, 33_980_416, 33_980_416, 33_554_432] {
+                b.extend_from_slice(&match endian {
+                    Endian::Little => w.to_le_bytes(),
+                    Endian::Big => w.to_be_bytes(),
+                });
+            }
+            let t = BptreePhys::parse(&b, endian).unwrap();
+            assert_eq!((t.begin, t.end, t.bytes), (0, 2, 33_980_416));
+            assert!(BptreePhys::parse(&b[..32], endian).is_err());
+        }
+    }
+    use crate::blkptr::encode::Builder;
+
+    #[test]
+    fn dir_roundtrip() {
+        let d = DslDirPhys {
+            creation_time: 1_700_000_000,
+            head_dataset_obj: 54,
+            parent_obj: 2,
+            child_dir_zapobj: 55,
+            props_zapobj: 56,
+            used_bytes: 1 << 30,
+            used_breakdown: [1, 2, 3, 4, 5],
+            clones: 99,
+            ..Default::default()
+        };
+        let raw = dsl_dir(&d);
+        assert_eq!(DslDirPhys::parse(&raw, Endian::Little).unwrap(), d);
+        assert!(matches!(
+            DslDirPhys::parse(&raw[..100], Endian::Little),
+            Err(ParseError::Truncated { .. })
+        ));
+    }
+
+    #[test]
+    fn dataset_roundtrip() {
+        let bp = Builder::new()
+            .dva(0, 0, 0x8000, 4096, false)
+            .sizes(4096, 4096)
+            .props(2, 7, 11, 0)
+            .births(0, 500, 1)
+            .bytes(Endian::Little);
+        let d = DslDatasetPhys {
+            dir_obj: 53,
+            prev_snap_obj: 70,
+            prev_snap_txg: 400,
+            next_snap_obj: 0,
+            snapnames_zapobj: 57,
+            num_children: 1,
+            creation_time: 1_700_000_000,
+            creation_txg: 100,
+            deadlist_obj: 58,
+            referenced_bytes: 10,
+            compressed_bytes: 11,
+            uncompressed_bytes: 12,
+            unique_bytes: 13,
+            fsid_guid: 14,
+            guid: 0xabcd,
+            flags: 0,
+            bp: BlkPtr::parse(&bp, Endian::Little).unwrap(),
+            next_clones_obj: 0,
+            props_obj: 0,
+            userrefs_obj: 0,
+        };
+        let raw = dsl_dataset(&d);
+        let parsed = DslDatasetPhys::parse(&raw, Endian::Little).unwrap();
+        assert_eq!(parsed, d);
+        assert!(!parsed.is_snapshot());
+        assert_eq!(parsed.bp.dva[0].offset, 0x8000);
+        assert_eq!(parsed.bp.birth, 500);
+        let snap = DslDatasetPhys {
+            next_snap_obj: 54,
+            ..d
+        };
+        assert!(DslDatasetPhys::parse(&dsl_dataset(&snap), Endian::Little)
+            .unwrap()
+            .is_snapshot());
+        assert!(DslDatasetPhys::parse(&raw[..200], Endian::Little).is_err());
     }
 }
