@@ -2647,6 +2647,20 @@ def zdb_rings(text):
     zdb_uberblock gives one). Slots alike in several labels are printed
     once with their label numbers; a slot not printed is empty.
 
+    A slot of TXG 0 is no uberblock, and is left out. A device that
+    comes to a pool later — attached to a mirror, replacing a disk, a
+    spare — has its labels made with the pool's uberblock of that moment
+    in the ring's first slot, its TXG set to 0 and the ring sealed as one
+    block: zdb prints it by its magic, and no reader takes it, the slot
+    having no checksum of its own. It stays until a TXG that is a
+    multiple of the ring's slots is synced.
+
+    >>> init = ("    Uberblock[0]\n\tmagic = 0000000000bab10c\n\tversion = 5000\n\ttxg = 0\n"
+    ...     "\tguid_sum = 9\n\ttimestamp = 1791627862 UTC = Sat Oct 10 10:24:22 2026\n"
+    ...     "\tbp = DVA[0]=<0:2c:1000> [L0 DMU objset] size=1000L/1000P birth=132L/132P\n"
+    ...     "\tcheckpoint_txg = 0\n        labels = 0 1 2 3\n")
+    >>> zdb_rings("LABEL 0\n    name: 'p'\n    labels = 0 1 2 3\n" + init)
+    {}
     >>> rings = zdb_rings("LABEL 0\n    name: 'p'\n    labels = 0 1 2 3\n"
     ...     "    Uberblock[3]\n\tmagic = 0000000000bab10c\n\tversion = 5000\n\ttxg = 4803\n"
     ...     "\tguid_sum = 9\n\ttimestamp = 1791627862 UTC = Sat Oct 10 10:24:22 2026\n"
@@ -2667,7 +2681,8 @@ def zdb_rings(text):
         if m:
             ub = zdb_uberblock("\n".join(lines))
             for lab in (int(x) for x in m.group(1).split()):
-                rings.setdefault(lab, {})[slot] = ub
+                if ub.get("txg"):
+                    rings.setdefault(lab, {})[slot] = ub
             lines, slot = None, None
             continue
         lines.append(line)

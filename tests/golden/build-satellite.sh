@@ -786,9 +786,12 @@ recipe_stripe() {
     # Or the build is not the satellite it says: a block of the volume
     # of two copies with both on one disk is lost with that disk.
     after_export() {
-        zdbe -ddddd "$POOL/vm/disk-copies2" > "$OUT/copies2.txt" 2>/dev/null || die "zdb -e -ddddd of vm/disk-copies2"
-        n=$(grep -c ' L0 .*DVA\[1\]=' "$OUT/copies2.txt" || true)
-        same=$(grep -Ec ' L0 .*DVA\[0\]=<([0-9]+):.*DVA\[1\]=<\1:' "$OUT/copies2.txt" || true)
+        # A data block's line, as zdb -dddddd prints one: its offset, its
+        # level, a `vdev:offset:asize` for each copy, and its sizes.
+        dva='[0-9a-f]+:[0-9a-f]+:[0-9a-f]+'
+        zdbe -dddddd "$POOL/vm/disk-copies2" > "$OUT/copies2.txt" 2>/dev/null || die "zdb -e -dddddd of vm/disk-copies2"
+        n=$(grep -Ec " L0 $dva $dva [0-9a-f]+L/" "$OUT/copies2.txt" || true)
+        same=$(grep -Ec " L0 ([0-9a-f]+):[0-9a-f]+:[0-9a-f]+ \\1:[0-9a-f]+:[0-9a-f]+ [0-9a-f]+L/" "$OUT/copies2.txt" || true)
         rm -f "$OUT/copies2.txt"
         say "vm/disk-copies2: $n data blocks of two copies, $same with both on one disk"
         [ "$n" -gt 0 ] || die "vm/disk-copies2 has no block of two copies"
