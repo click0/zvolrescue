@@ -22,7 +22,9 @@ was held to the two ways into a pool whose labels no longer describe it
 by hand — on the golden pool alone, and v0.9.22 fixed a search for
 headers that found none on a pool of 512-byte sectors, which a published
 pool has had since November. Every published pool is read both ways now;
-that needed the layout to say a thing it could not.
+that needed the layout to say a thing it could not. And the test data
+has six more pools: shapes no image had, and two made by the code of
+before OpenZFS 2.0.
 
 ### Added
 
@@ -57,6 +59,33 @@ that needed the layout to say a thing it could not.
   golden pool only: one `ashift` for the pool, a raidz of five where two
   of its slots held two devices each, and no layout at all for a pool
   with a vdev removed.
+
+* **Six more pools in the test data, for the shapes and the ages no
+  image had.** Four made by the current OpenZFS: two disks with no
+  redundancy between them and a volume of `copies=2` (`sat-stripe`) —
+  with one disk gone that volume comes back whole, every block of it
+  having a copy on the other, and the volumes of one copy come back in
+  part and said to be; a mirror of three, the third side attached later
+  (`sat-mirror3`); two mirrors with the hole between them that a removed
+  log device leaves (`sat-hole`, which found the fix below); and a
+  raidz1 of pool version 28 on 512-byte sectors (`sat-v28a9`). Two made
+  by ZFS on Linux before it was OpenZFS 2.0, each in a VM of the Ubuntu
+  release whose kernel ships it: 0.8.3 (`sat-ubuntu20`), the first
+  release with encryption, with volumes of aes-256-ccm under a
+  passphrase, and 0.7.5 (`sat-ubuntu18`), where a dataset's header is of
+  2 KiB and not of 4. Every volume, file and event of both came back at
+  the first reading, with the rings gone and the pool found at its
+  headers, and with the labels' configuration gone and the layout said
+  by hand; nothing in a program had to change for them. The matrix had:
+  it took the template of TXG 0 in the ring of a device attached later
+  for an uberblock, could not place a block on a disk that is a vdev by
+  itself, and rendered a size as zdb has since 0.8, which the zdb of 0.7
+  rounds another way. Fifty-one manifests name the six pools, and
+  fourteen more fill the cells the coverage table of
+  `zvolrescue-testdata` showed empty on the pools published before. The
+  four are published (`sat-<name>-v1`) and judged with the rest; the two
+  of Ubuntu are built and judged by `realworld.yml` and not yet
+  published.
 
 ### Fixed
 
