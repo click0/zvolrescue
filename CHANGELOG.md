@@ -58,6 +58,23 @@ that needed the layout to say a thing it could not.
   of its slots held two devices each, and no layout at all for a pool
   with a vdev removed.
 
+### Fixed
+
+* **A pool that gave up its log device was missing a vdev.** A log
+  device taken out of a pool (`zpool remove`) leaves a hole where it was
+  when another vdev had been added after it: the vdevs after it keep
+  their ids, `vdev_children` counts the hole, and no label describes it.
+  `scan` called it missing — "top-level vdev #1: no scanned member
+  describes it MISSING", `readable: false` — on a pool every block of
+  which read, and `--assume-member` was refused there on account of a
+  vdev "missing entirely". The pool's own configuration says which vdevs
+  were taken out of it; it was asked only where `device_removal` is
+  active, and removing a log device does not make it so. It is asked
+  whenever a vdev is undescribed, and a hole is said to be one
+  (`hole_tops`, and a line of its own in the text). Found by `sat-hole`,
+  a pool made for the case: a mirror with a log device, grown by a
+  second mirror, the log device then removed.
+
 ## v0.9.22 — 2026-12-23
 
 **A pool of 512-byte sectors has a way in when its uberblocks are gone,

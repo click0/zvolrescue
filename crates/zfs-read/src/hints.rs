@@ -107,13 +107,17 @@ impl LayoutHints {
         let mut tops = Vec::with_capacity(self.tops.len());
         let mut devices = Vec::new();
         let mut removed_tops = Vec::new();
+        let mut hole_tops = Vec::new();
         for (id, hint) in self.tops.iter().enumerate() {
             // A place without a vdev is an id nothing describes, as it
             // is when the labels are read: no label is a removed
             // vdev's, and `vdev_children` counts it all the same. It
             // is not missing: the layout says it was taken out.
             if hint.is_placeholder() {
-                removed_tops.push(id as u64);
+                match hint.kind.as_str() {
+                    "hole" => hole_tops.push(id as u64),
+                    _ => removed_tops.push(id as u64),
+                }
                 continue;
             }
             let mut members = Vec::new();
@@ -154,6 +158,7 @@ impl LayoutHints {
             features_for_read: Vec::new(),
             tops,
             removed_tops,
+            hole_tops,
             removed_maps: Default::default(),
             former: Vec::new(),
             hosts: Vec::new(),
@@ -1027,7 +1032,16 @@ mod tests {
                 "{kind}"
             );
             assert_eq!(assembly.vdev_children, Some(3));
-            assert_eq!(assembly.removed_tops, vec![1]);
+            // A hole held nothing; an indirect vdev's blocks were moved,
+            // and the MOS is asked where.
+            let (holes, removed) = match kind {
+                "hole" => (vec![1], vec![]),
+                _ => (vec![], vec![1]),
+            };
+            assert_eq!(
+                (&assembly.hole_tops, &assembly.removed_tops),
+                (&holes, &removed)
+            );
             assert!(assembly.missing_tops().is_empty(), "{kind}");
             assert_eq!(l.devices(), (0..8).collect::<Vec<_>>());
             // The member after the place, under its vdev's own id.

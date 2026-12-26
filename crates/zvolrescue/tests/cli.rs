@@ -1620,11 +1620,14 @@ fn a_layout_keeps_the_place_of_a_removed_vdev() {
             serde_json::json!([]),
             "{kind}: {pool}"
         );
-        assert_eq!(
-            pool["removed_tops"],
-            serde_json::json!([2]),
-            "{kind}: {pool}"
-        );
+        // A hole held nothing; an indirect vdev's blocks were moved.
+        let (holes, removed) = match kind {
+            "hole" => (serde_json::json!([2]), serde_json::json!([])),
+            _ => (serde_json::json!([]), serde_json::json!([2])),
+        };
+        assert_eq!(pool["hole_tops"], holes, "{kind}: {pool}");
+        assert_eq!(pool["removed_tops"], removed, "{kind}: {pool}");
+        assert_eq!(pool["readable"], true, "{kind}: {pool}");
 
         // It is a place and not a vdev: nothing is in it.
         let held = layout(serde_json::json!({"kind": kind, "members": [null]}));

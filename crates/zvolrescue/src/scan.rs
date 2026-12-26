@@ -14,7 +14,7 @@ use zfs_ondisk::checksum::ChecksumStatus;
 use zfs_ondisk::geom::GeomMeta;
 use zfs_ondisk::label::{pool_state_name, LabelConfig};
 use zfs_ondisk::nvlist::{NvList, Value};
-use zfs_read::dsl::removed_tops_of;
+use zfs_read::dsl::gone_tops_of;
 use zfs_read::pool::{assemble, PoolAssembly};
 use zfs_read::vdev::{DeviceScan, LabelScan};
 use zfs_read::zeropoint::{
@@ -383,6 +383,11 @@ struct PoolOut {
     /// Their blocks live on the vdevs that remain and are read through
     /// the mapping each left in the MOS.
     removed_tops: Vec<u64>,
+    /// Top-level vdevs that are holes: where a log device was, and was
+    /// removed. Counted so that the vdevs after them keep their ids,
+    /// described by no label, holding nothing of the pool — and not
+    /// missing.
+    hole_tops: Vec<u64>,
     /// `device_removal` is active. When `missing_tops` is not empty as
     /// well, the MOS could not be asked which of them were removed —
     /// or they really are missing.
@@ -676,6 +681,7 @@ fn pool_out(p: &PoolAssembly, paths: &[PathBuf], names: &[Vec<String>]) -> PoolO
         missing_tops: p.missing_tops(),
         missing_top_count: p.missing_top_count(),
         removed_tops: p.removed_tops.clone(),
+        hole_tops: p.hole_tops.clone(),
         device_removal: p
             .features_for_read
             .iter()
@@ -1008,6 +1014,11 @@ fn print_text(out: &ScanOut, verbose: u8) {
         for id in &p.removed_tops {
             outln!(
                 "  top-level vdev #{id}: removed; its blocks live on the vdevs that remain and are read through the mapping it left in the MOS (SPEC F-69)"
+            );
+        }
+        for id in &p.hole_tops {
+            outln!(
+                "  top-level vdev #{id}: a hole; a log device was removed from here, and nothing of the pool is on it"
             );
         }
         for id in &p.missing_tops {
@@ -1507,8 +1518,8 @@ pub fn run(
             .map(|s| s.as_ref().map_or(0, |s| s.base))
             .collect();
         for pool in &mut assembled {
-            let removed = removed_tops_of(&scans, opened.clone(), &bases, pool, &[]);
-            pool.note_removed_tops(removed);
+            let gone = gone_tops_of(&scans, opened.clone(), &bases, pool, &[]);
+            pool.note_gone(gone);
         }
     }
     // A layout given by hand is how `list` and `dump` read the pool with
@@ -1538,8 +1549,8 @@ pub fn run(
                 if let Some(config) = &h.config {
                     guids_from_config(&mut pool, config);
                 }
-                let removed = removed_tops_of(&scans, opened.clone(), &at, &pool, &[]);
-                pool.note_removed_tops(removed);
+                let gone = gone_tops_of(&scans, opened.clone(), &at, &pool, &[]);
+                pool.note_gone(gone);
                 assembled.retain(|p| p.guid != pool.guid && p.name != pool.name);
                 assembled.insert(0, pool);
                 hinted_at = Some(0);

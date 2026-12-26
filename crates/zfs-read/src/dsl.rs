@@ -879,9 +879,20 @@ pub fn txg_candidates(
 }
 
 /// The top-level vdevs the configuration of this MOS has as removed:
-/// the ids of its indirect vdevs, and of its holes — where a log device
-/// was, which leaves no mapping and was no less taken out.
+/// the ids of its indirect vdevs.
 pub fn removed_at(mos: &DnodeArray<'_, '_>) -> Result<Vec<u64>, ReadError> {
+    tops_of_kind(mos, "indirect")
+}
+
+/// The top-level vdevs the configuration of this MOS has as holes:
+/// where a log device was, and was taken out. A hole holds nothing —
+/// what a log device held was in the intent log, and removing it waits
+/// for that to be applied — and leaves no mapping.
+pub fn holes_at(mos: &DnodeArray<'_, '_>) -> Result<Vec<u64>, ReadError> {
+    tops_of_kind(mos, "hole")
+}
+
+fn tops_of_kind(mos: &DnodeArray<'_, '_>, kind: &str) -> Result<Vec<u64>, ReadError> {
     let dir = object_directory(mos)?;
     let config = dir
         .iter()
@@ -897,7 +908,7 @@ pub fn removed_at(mos: &DnodeArray<'_, '_>) -> Result<Vec<u64>, ReadError> {
         .unwrap_or(&[])
         .iter()
         .map(VdevNode::from_nvlist)
-        .filter(|n| matches!(n.kind.as_str(), "indirect" | "hole"))
+        .filter(|n| n.kind == kind)
         .map(|n| n.id)
         .collect())
 }
@@ -924,42 +935,51 @@ pub fn removed_since(mos: &DnodeArray<'_, '_>, pool: &PoolAssembly) -> Vec<u64> 
         .collect()
 }
 
-/// Which of a pool's undescribed top-level vdevs were removed, asked of
-/// the pool itself (SPEC F-69).
+/// What the pool itself says of the top-level vdevs no label
+/// describes: those that were removed, with the mapping each left, and
+/// those that are holes.
+#[derive(Default)]
+pub struct Gone {
+    /// Removed vdevs that held data (indirect vdevs), and where their
+    /// blocks went.
+    pub removed: Vec<(u64, Rc<Mapping>)>,
+    /// Holes: where a log device was.
+    pub holes: Vec<u64>,
+}
+
+/// Which of a pool's undescribed top-level vdevs were taken out of it,
+/// asked of the pool itself (SPEC F-69).
 ///
-/// The labels count a removed vdev in `vdev_children` and describe it
+/// The labels count such a vdev in `vdev_children` and describe it
 /// nowhere, so from the labels alone it is indistinguishable from a
 /// member that was not given. The pool's configuration object in the
-/// MOS is the only account that tells the two apart, and this asks it —
-/// but only when there is something to ask about (an undescribed vdev)
-/// and a reason to think the answer could be "removed" (the
-/// `device_removal` feature is active, which every pool with an
-/// indirect vdev has). A healthy pool with every member present never
-/// opens its MOS for this.
+/// MOS is the only account that tells them apart, and this asks it
+/// whenever there is something to ask about: an undescribed vdev. A
+/// healthy pool with every member present never opens its MOS for
+/// this. It was asked only where `device_removal` is active, which
+/// every pool with an indirect vdev has — and a pool that gave up its
+/// log device has a hole and no such feature: its hole was a vdev
+/// missing, and the pool, every block of which read, "not readable".
 ///
 /// Best-effort by design: a pool whose MOS cannot be reached says
 /// nothing, and the ids stay missing, which they may well be. Reading
 /// the pool is what finds out.
-pub fn removed_tops_of(
+pub fn gone_tops_of(
     scans: &[Option<DeviceScan>],
     devices: Vec<Option<&dyn BlockSource>>,
     bases: &[u64],
     pool: &PoolAssembly,
     roots: &[CarvedRoot],
-) -> Vec<(u64, Rc<Mapping>)> {
-    let removal_active = pool
-        .features_for_read
-        .iter()
-        .any(|f| f == "com.delphix:device_removal");
-    // A layout written by hand names no feature, and says which vdevs
-    // were taken out (SPEC F-65): those have their mappings asked for
-    // as the undescribed ones of a pool read by its labels have.
+) -> Gone {
+    // A layout written by hand says which vdevs were taken out (SPEC
+    // F-65): those have their mappings asked for as the undescribed
+    // ones of a pool read by its labels have.
     let said_removed = pool
         .removed_tops
         .iter()
         .any(|id| !pool.removed_maps.contains_key(id));
-    if !said_removed && (pool.missing_tops().is_empty() || !removal_active) {
-        return Vec::new();
+    if !said_removed && pool.missing_tops().is_empty() {
+        return Gone::default();
     }
     let candidates = root_candidates(scans, pool, roots);
     let Some(chosen) = select_uberblock(&candidates, TxgSelect::Newest) else {
@@ -968,24 +988,26 @@ pub fn removed_tops_of(
             "pool {:?}: no verified uberblock, so which vdevs were removed stays unknown",
             pool.name
         );
-        return Vec::new();
+        return Gone::default();
     };
     let reader = PoolReader::new(pool, devices).with_base_offsets(bases);
     match open_mos_at(&reader, chosen) {
-        Ok(_) => {
+        Ok(mos) => {
             let removed: Vec<(u64, Rc<Mapping>)> = reader
                 .removed_mappings()
                 .into_iter()
                 .map(|(v, m)| (u64::from(v), m))
                 .collect();
+            let holes = holes_at(&mos).unwrap_or_default();
             trace!(
                 "indirect",
-                "pool {:?}: the MOS at txg {} says top-level vdev(s) {:?} were removed",
+                "pool {:?}: the MOS at txg {} says top-level vdev(s) {:?} were removed, and {:?} are holes",
                 pool.name,
                 chosen.ub.txg,
-                removed.iter().map(|(v, _)| *v).collect::<Vec<_>>()
+                removed.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
+                holes
             );
-            removed
+            Gone { removed, holes }
         }
         Err(e) => {
             trace!(
@@ -994,9 +1016,20 @@ pub fn removed_tops_of(
                 pool.name,
                 chosen.ub.txg
             );
-            Vec::new()
+            Gone::default()
         }
     }
+}
+
+/// The removed vdevs of [`gone_tops_of`] alone.
+pub fn removed_tops_of(
+    scans: &[Option<DeviceScan>],
+    devices: Vec<Option<&dyn BlockSource>>,
+    bases: &[u64],
+    pool: &PoolAssembly,
+    roots: &[CarvedRoot],
+) -> Vec<(u64, Rc<Mapping>)> {
+    gone_tops_of(scans, devices, bases, pool, roots).removed
 }
 
 /// The pool's own configuration: the nvlist its MOS keeps under
@@ -2366,6 +2399,67 @@ mod removed_tops_tests {
         let mos = open_mos(&reader, &ub).unwrap();
         assert_eq!(removed_at(&mos).unwrap(), vec![1]);
         assert_eq!(removed_since(&mos, &assembly), Vec::<u64>::new());
+    }
+
+    /// A pool that gave up its log device has a hole where it was:
+    /// counted by the labels, described by none, and in the pool's
+    /// configuration by its type. It has no `device_removal` to ask
+    /// on account of — a log device is not removed that way — and was
+    /// not asked: the hole was a vdev missing, and a pool every block
+    /// of which read was not readable.
+    #[test]
+    fn the_mos_names_a_hole_and_the_pool_is_readable() {
+        use zfs_ondisk::nvlist::{encode::list, Value};
+
+        let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+        let mut members = vec![vec![0u8; SIZE as usize], vec![0u8; SIZE as usize]];
+        let mut a = Alloc::new(0x20_0000);
+        a.config = Some(list(vec![
+            ("name", Value::String("tank".into())),
+            (
+                "vdev_tree",
+                Value::List(list(vec![
+                    ("type", Value::String("root".into())),
+                    ("id", Value::Uint64(0)),
+                    (
+                        "children",
+                        Value::ListArray(vec![list(vec![
+                            ("type", Value::String("hole".into())),
+                            ("id", Value::Uint64(1)),
+                            ("guid", Value::Uint64(0)),
+                            ("is_hole", Value::Uint64(1)),
+                        ])]),
+                    ),
+                ])),
+            ),
+        ]));
+        build_sample_mos(&mut pool, &mut members, &mut a);
+        pool.vdev_children = 2;
+        for (i, m) in members.iter_mut().enumerate() {
+            pool.write_labels(i, m);
+        }
+        let (sources, scans) = scan_all(members);
+        let mut assembly = assemble(&scans).into_iter().next().expect("one pool");
+        assert!(!assembly
+            .features_for_read
+            .iter()
+            .any(|f| f == "com.delphix:device_removal"));
+        assert_eq!(assembly.missing_tops(), vec![1]);
+        assert!(!assembly.readable());
+
+        let devices: Vec<Option<&dyn BlockSource>> = sources
+            .iter()
+            .map(|s| Some(s as &dyn BlockSource))
+            .collect();
+        let bases = vec![0u64; sources.len()];
+        let gone = gone_tops_of(&scans, devices, &bases, &assembly, &[]);
+        assert_eq!((ids(&gone.removed), &gone.holes), (vec![], &vec![1]));
+        assembly.note_gone(gone);
+        assert_eq!(assembly.hole_tops, vec![1]);
+        assert!(assembly.missing_tops().is_empty());
+        assert!(assembly.readable());
+        // A hole is no removal to date a transaction group by.
+        assert!(assembly.removed_tops.is_empty());
     }
 
     /// A transaction group whose configuration has no indirect vdev,

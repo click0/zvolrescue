@@ -108,6 +108,14 @@ pub struct PoolAssembly {
     /// removed vdev's place in it (SPEC F-65); otherwise empty until
     /// [`PoolAssembly::note_removed_tops`] has been told.
     pub removed_tops: Vec<u64>,
+    /// Top-level vdev ids that are holes: where a log device was, and
+    /// was taken out (`zpool remove`). A hole keeps the place so that
+    /// the vdevs after it keep the ids a block pointer names them by:
+    /// `vdev_children` counts it, no label describes it, nothing of the
+    /// pool is on it — and it is not missing. The pool's configuration
+    /// in its MOS says which they are (`type: "hole"`), or the layout
+    /// written by hand does (SPEC F-65).
+    pub hole_tops: Vec<u64>,
     /// The mapping each of [`removed_tops`](Self::removed_tops) left
     /// behind, as the newest configuration that reads has it. A reader
     /// starts with these: a transaction group from before the removal
@@ -182,6 +190,7 @@ impl PoolAssembly {
         (0..n)
             .filter(|id| !self.tops.iter().any(|t| t.id == *id))
             .filter(|id| !self.removed_tops.contains(id))
+            .filter(|id| !self.hole_tops.contains(id))
             .take(MISSING_TOPS_LISTED)
             .collect()
     }
@@ -197,6 +206,7 @@ impl PoolAssembly {
             .iter()
             .map(|t| t.id)
             .chain(self.removed_tops.iter().copied())
+            .chain(self.hole_tops.iter().copied())
             .filter(|&id| id < n)
             .collect();
         known.sort_unstable();
@@ -213,9 +223,8 @@ impl PoolAssembly {
             .into_iter()
             .filter(|(id, _)| !self.tops.iter().any(|t| t.id == *id))
             .collect();
-        // What a hand-written layout said was taken out stays so: a
-        // hole — the place of a log device — leaves no mapping for the
-        // MOS to name it by.
+        // What a hand-written layout said was taken out stays so, where
+        // its MOS did not read to say where the blocks went.
         let mut known: Vec<u64> = std::mem::take(&mut self.removed_tops)
             .into_iter()
             .filter(|id| !self.tops.iter().any(|t| t.id == *id))
@@ -224,6 +233,27 @@ impl PoolAssembly {
         known.sort_unstable();
         known.dedup();
         self.removed_tops = known;
+    }
+
+    /// Record what the pool said of its undescribed top-level vdevs
+    /// ([`crate::dsl::gone_tops_of`]): the removed and the holes.
+    pub fn note_gone(&mut self, gone: crate::dsl::Gone) {
+        self.note_removed_tops(gone.removed);
+        self.note_holes(gone.holes);
+    }
+
+    /// Record which of the undescribed top-level vdevs are holes. As
+    /// with a removed vdev, a label is believed over the MOS: an id a
+    /// member describes is that member's vdev.
+    pub fn note_holes(&mut self, holes: impl IntoIterator<Item = u64>) {
+        let mut known: Vec<u64> = std::mem::take(&mut self.hole_tops)
+            .into_iter()
+            .chain(holes)
+            .filter(|id| !self.tops.iter().any(|t| t.id == *id))
+            .collect();
+        known.sort_unstable();
+        known.dedup();
+        self.hole_tops = known;
     }
 
     /// Whether a device removed from top-level vdev `top` is among the
@@ -536,6 +566,7 @@ pub fn assemble(scans: &[Option<DeviceScan>]) -> Vec<PoolAssembly> {
             features_for_read: newest.features_for_read.clone(),
             tops,
             removed_tops: Vec::new(),
+            hole_tops: Vec::new(),
             removed_maps: BTreeMap::new(),
             former,
             hosts,
@@ -757,6 +788,7 @@ mod removed_tops_tests {
                 })
                 .collect(),
             removed_tops: Vec::new(),
+            hole_tops: Vec::new(),
             removed_maps: BTreeMap::new(),
             former: Vec::new(),
             hosts: Vec::new(),
@@ -784,6 +816,21 @@ mod removed_tops_tests {
         assert_eq!(p.removed_maps.keys().copied().collect::<Vec<_>>(), [3]);
         assert_eq!(p.missing_tops(), vec![1]);
         assert_eq!(p.missing_top_count(), 1);
+    }
+
+    /// A hole is counted and undescribed like a removed vdev, and is no
+    /// more missing than one: nothing of the pool was ever to be read
+    /// from it. A label that describes the id is believed over it.
+    #[test]
+    fn a_hole_is_not_missing() {
+        let mut p = pool(3, &[0, 2]);
+        assert_eq!(p.missing_tops(), vec![1]);
+        assert!(!p.readable());
+        p.note_holes([1, 2, 1]);
+        assert_eq!(p.hole_tops, vec![1]);
+        assert!(p.missing_tops().is_empty());
+        assert_eq!(p.missing_top_count(), 0);
+        assert!(p.removed_tops.is_empty());
     }
 
     /// A label may claim any number of top-level vdevs. The missing ones

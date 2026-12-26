@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use zfs_read::bind::{bind_by_reading, Verdict};
-use zfs_read::dsl::removed_tops_of;
+use zfs_read::dsl::gone_tops_of;
 use zfs_read::hints::{group_at, ordered_groups, search_order, LayoutHints};
 use zfs_read::pool::{assemble, Candidate, CarvedRoot, PoolAssembly};
 use zfs_read::vdev::DeviceScan;
@@ -907,12 +907,12 @@ pub fn open_members(spec: &PoolSpec) -> Result<Members, u8> {
         .map(|s| s.as_ref().map(|s| s as &dyn BlockSource))
         .collect();
     // A top-level vdev no label describes is missing, unless the pool
-    // itself says it was removed (SPEC F-69). Asked before anything
-    // judges what is missing, so that `--assume-member` does not refuse
-    // a leaf on account of a vdev that is gone on purpose.
+    // itself says it was removed or is a hole (SPEC F-69). Asked before
+    // anything judges what is missing, so that `--assume-member` does
+    // not refuse a leaf on account of a vdev that is gone on purpose.
     for pool in &mut pools {
-        let removed = removed_tops_of(&scans, devices.clone(), &bases, pool, &roots);
-        pool.note_removed_tops(removed);
+        let gone = gone_tops_of(&scans, devices.clone(), &bases, pool, &roots);
+        pool.note_gone(gone);
     }
     bind_assumed(spec, &paths, &mut pools, &scans, &devices, &mut bases)?;
     drop(devices);
@@ -1118,6 +1118,7 @@ mod assume_member_tests {
                 })
                 .collect(),
             removed_tops: Vec::new(),
+            hole_tops: Vec::new(),
             removed_maps: Default::default(),
             former: Vec::new(),
             hosts: Vec::new(),
