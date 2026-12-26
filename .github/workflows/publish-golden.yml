@@ -125,15 +125,27 @@ jobs:
             gh release create "$TAG" -R "$TESTDATA" --draft --title "$TAG" --notes-file notes.md
             echo true > draft.txt
           fi
-          if ! gh release upload "$TAG" -R "$TESTDATA" art/release/*.zst art/release/SHA256SUMS --clobber; then
+          want=$(ls art/release/*.zst art/release/SHA256SUMS | wc -l)
+          # A release that is published and holds this artifact's files
+          # already — an earlier run of this workflow got that far and
+          # not to the commit below — is left as it is: nothing is
+          # uploaded over what may be frozen, and the oracle goes into
+          # git as it would have.
+          held=""
+          if [ "$(cat draft.txt)" = false ] && gh release download "$TAG" -R "$TESTDATA" -p SHA256SUMS -D held 2>/dev/null &&
+             cmp -s held/SHA256SUMS art/release/SHA256SUMS &&
+             [ "$(gh release view "$TAG" -R "$TESTDATA" --json assets -q '.assets | length')" -ge "$want" ]; then
+            held=1
+            echo "release $TAG is published and holds these files: nothing uploaded"
+          fi
+          if [ -z "$held" ] && ! gh release upload "$TAG" -R "$TESTDATA" art/release/*.zst art/release/SHA256SUMS --clobber; then
             echo "::error::the upload to release $TAG of $TESTDATA was refused. A published release is frozen when release immutability is on there: delete that release (Releases → $TAG → Delete; the tag may stay) and run this workflow again — it then creates the release as a draft, fills it, checks it and publishes it."
             exit 1
           fi
-          want=$(ls art/release/*.zst art/release/SHA256SUMS | wc -l)
           have=$(gh release view "$TAG" -R "$TESTDATA" --json assets -q '.assets | length')
           echo "assets: $have of $want"
           test "$have" -ge "$want"
-          gh release edit "$TAG" -R "$TESTDATA" --title "$TAG" --notes-file notes.md || echo "the release's notes stayed as they were"
+          [ -n "$held" ] || gh release edit "$TAG" -R "$TESTDATA" --title "$TAG" --notes-file notes.md || echo "the release's notes stayed as they were"
           if [ "$(cat draft.txt)" = true ]; then gh release edit "$TAG" -R "$TESTDATA" --draft=false; fi
           echo "release: https://github.com/$TESTDATA/releases/tag/$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -198,12 +210,17 @@ jobs:
           that judged it under reports/$TAG ($(cat ../counts.txt)).
           EOF
           # Another image published at the same time pushes too: what this
-          # one adds is its own directories, so it goes on top of theirs.
-          for attempt in 1 2 3; do
+          # one adds is its own directories, so it goes on top of theirs —
+          # but for the coverage table, which each of them made again
+          # with its own oracle and is made once more over both.
+          for attempt in 1 2 3 4 5; do
             git push -q origin HEAD:main && break
-            [ "$attempt" = 3 ] && { echo "::error::the commit could not be pushed to $TESTDATA"; exit 1; }
+            [ "$attempt" = 5 ] && { echo "::error::the commit could not be pushed to $TESTDATA"; exit 1; }
             sleep $((attempt * 10))
-            git pull -q --rebase origin main
+            if ! git pull -q --rebase origin main; then
+              python3 tools/coverage.py . && git add COVERAGE.md && GIT_EDITOR=true git rebase --continue ||
+                { echo "::error::the commit does not go on top of $TESTDATA's main: more than the coverage table is in both"; exit 1; }
+            fi
           done
           echo "commit: $(git rev-parse HEAD) on $TESTDATA main" | tee -a "$GITHUB_STEP_SUMMARY"
           cat ../counts.txt >> "$GITHUB_STEP_SUMMARY"

@@ -190,7 +190,7 @@ oracle_exported() {
         zdb -l "$(member_dev "$m")" > "$OUT/oracle/labels/$m.txt" 2>&1 || true
         zdb -lu "$(member_dev "$m")" > "$OUT/oracle/labels-uberblocks/$m.txt" 2>&1 || die "zdb -lu $m"
     done
-    zdbe -u "$POOL" > "$OUT/oracle/zdb-u-export.txt" 2>&1 || die "zdb -e -u"
+    zdbe -u "$POOL" > "$OUT/oracle/zdb-u-export.txt" 2>&1 || die "zdb -e -u: $(tail -n 5 "$OUT/oracle/zdb-u-export.txt")"
     zdbe -d "$POOL" > "$OUT/oracle/datasets-exported.txt" 2>&1 || true
     # Every object of every dataset (`-dddd`), and with its block pointers
     # level by level (`-dddddd`): what lets a manifest aim at a dnode block,

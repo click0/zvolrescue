@@ -798,11 +798,14 @@ jobs:
       - name: The satellite, and its oracle from that system's OpenZFS
         run: |
           tail -n 40 satout/sat-build.log
+          # What a build that failed left is kept with its log: the
+          # oracle as far as it got is what says why.
+          sudo mkdir -p /var/tmp/sat && sudo chown -R "$USER" /var/tmp/sat
+          cp satout/sat-build.log /var/tmp/sat-build.log
+          cp -r satout/oracle /var/tmp/sat/ 2>/dev/null || true
           test "$(cat satout/sat-exit.txt)" = 0
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zstd
-          sudo mkdir -p /var/tmp/sat && sudo chown -R "$USER" /var/tmp/sat
-          cp -r satout/oracle satout/release satout/IMAGE.md /var/tmp/sat/
-          cp satout/sat-build.log /var/tmp/sat-build.log
+          cp -r satout/release satout/IMAGE.md /var/tmp/sat/
           mkdir -p /var/tmp/sat/members
           for f in /var/tmp/sat/release/*.zst; do zstd -d -q -f --sparse "$f" -o "/var/tmp/sat/members/$(basename "$f" .zst)"; done
           (cd /var/tmp/sat/members && sha256sum -c ../oracle/members.sha256)
