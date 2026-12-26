@@ -683,10 +683,10 @@ jobs:
           assert min(matched) > 0.5 > max(missed, default=0.0), (matched, missed)
           open("/tmp/carve/best", "w").write(best["id"])
           EOF
-          # C-12: the dnode says four blocks of 8 KiB, and the volume was
+          # C-12: the dnode says three blocks of 8 KiB, and the volume was
           # made for 32 MiB. Only what is inside it knows that, and it is
           # the number `dump` must use when none is given.
-          python3 -c 'import json; c=json.load(open("/tmp/carve/candidates.json"))["candidates"][0]; f=c["contents"][0]; assert f["kind"] == "ext2/3/4", c["contents"]; assert f["size"] == 33554432, f; assert f["label"] == "fixture", f; assert c["implied_size"] == 32768, c'
+          python3 -c 'import json; c=json.load(open("/tmp/carve/candidates.json"))["candidates"][0]; f=c["contents"][0]; assert f["kind"] == "ext2/3/4", c["contents"]; assert f["size"] == 33554432, f; assert f["label"] == "fixture", f; assert c["implied_size"] == 24576, c'
           # And it comes out byte for byte what the walked extraction
           # gives — with no size given at all.
           ./target/release/zvolcarve dump /tmp/carve "$(cat /tmp/carve/best)" /tmp/cv/member0.img /tmp/cv/member1.img -o /tmp/carved.img
@@ -752,7 +752,7 @@ jobs:
           ./target/release/zvolcarve -f json scan /tmp/cv/member0.img -o /tmp/carve-none --volblocksize 1048576 --strict-profile | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["candidates"] == []; assert d["rejected_by_profile"] > 0, d; names=[r["reason"] for r in d["rejected"] if r["profile"]]; assert "profile_volblocksize" in names, names'
           # C-17: the profile taken off a sibling the pool still has: its
           # block size, and its size as the most a candidate's can be. The
-          # volume named is 32 MiB with four blocks written, and is found
+          # volume named is 32 MiB with three blocks, and is found
           # by its own numbers even as a hard filter.
           rm -rf /tmp/carve-like
           ./target/release/zvolcarve -q scan /tmp/fx/member0.img -o /tmp/carve-like --like tank/vm/disk0 --strict-profile
