@@ -920,6 +920,8 @@ jobs:
           - { tag: sat-mirror3-v1, oracle: sat-mirror3 }
           - { tag: sat-hole-v1, oracle: sat-hole }
           - { tag: sat-v28a9-v1, oracle: sat-v28a9 }
+          - { tag: sat-ubuntu20-v1, oracle: sat-ubuntu20 }
+          - { tag: sat-ubuntu18-v1, oracle: sat-ubuntu18 }
           - { tag: sat-scale-v1, oracle: sat-scale, held: true }
           - { tag: sat-large-v1, oracle: sat-large, held: true, room: true }
     env:

@@ -82,10 +82,8 @@ before OpenZFS 2.0.
   itself, and rendered a size as zdb has since 0.8, which the zdb of 0.7
   rounds another way. Fifty-one manifests name the six pools, and
   fourteen more fill the cells the coverage table of
-  `zvolrescue-testdata` showed empty on the pools published before. The
-  four are published (`sat-<name>-v1`) and judged with the rest; the two
-  of Ubuntu are built and judged by `realworld.yml` and not yet
-  published.
+  `zvolrescue-testdata` showed empty on the pools published before. All
+  six are published (`sat-<name>-v1`), pinned and judged with the rest.
 
 ### Fixed
 
