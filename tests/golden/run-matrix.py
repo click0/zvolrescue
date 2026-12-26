@@ -584,6 +584,15 @@ class Oracle:
                 f = line.rstrip("\n").split("\t")
                 if len(f) >= 12:
                     self.keyformat.setdefault(f[0], f[11])
+        # A referenced size is held to zdb's own rendering of it, and
+        # the zdb of ZFS on Linux before 0.8 rounds another way: which
+        # one wrote this oracle, by the builder's record of the capture.
+        self.nicenum = nicenum
+        fc = os.path.join(d, "files-capture.txt")
+        if os.path.exists(fc):
+            m = re.search(r"^openzfs:\s+zfs-(\d+)\.(\d+)", open(fc, errors="replace").read(), re.M)
+            if m and (int(m.group(1)), int(m.group(2))) < (0, 8):
+                self.nicenum = nicenum_before_0_8
         # What `zdb -t T -d` named at each of the newest TXGs, read at
         # the newest uberblock at or before T.
         self.by_txg, self.refcounts_by_txg = {}, {}
@@ -2335,6 +2344,30 @@ def nicenum(num):
     return text
 
 
+def nicenum_before_0_8(num):
+    """A byte count as the zdb of ZFS on Linux 0.7 and older prints it
+    (libzpool's own `nicenum`, which 0.8 gave up for libzfs's): rounded
+    unit by unit, then with two decimals under ten of its unit, one
+    under a hundred and none past it — and none for a power of two.
+
+    >>> [nicenum_before_0_8(n) for n in (0, 512, 1024, 10346512, 10477072, 159640, 1536, 36175872, 4096)]
+    ['0', '512', '1K', '9.9M', '10.0M', '156K', '1.50K', '34.5M', '4K']
+    """
+    n, index = num, 0
+    while n >= 1024:
+        n = (n + 512) // 1024
+        index += 1
+    unit = " KMGTPE"[index]
+    if index == 0:
+        return str(n)
+    exact = num & (num - 1) == 0
+    if n < 10 and not exact:
+        return f"{num / 1024 ** index:.2f}{unit}"
+    if n < 100 and not exact:
+        return f"{num / 1024 ** index:.1f}{unit}"
+    return f"{n}{unit}"
+
+
 def zdb_datasets(text):
     """Every dataset `zdb -d` names, the MOS aside, by name.
 
@@ -2404,7 +2437,7 @@ def compare_features(states, refcounts, doc, end=True):
     return ("mismatch", diffs) if diffs else ("ok", [])
 
 
-def compare_listing(want, doc, returncode):
+def compare_listing(want, doc, returncode, nice=nicenum):
     """A `list -r` (its JSON, its exit code) against what `zdb -d` named
     at the same TXG. `ok` when every dataset is there with the same
     kind, object number, creation TXG and referenced size, and nothing
@@ -2454,7 +2487,7 @@ def compare_listing(want, doc, returncode):
         checks = [("kind", kind, kind if unread else ZDB_KIND.get(g.get("type"), g.get("type"))),
                   ("object", obj, g.get("object")),
                   ("creation txg", created, g.get("creation_txg")),
-                  ("referenced", size, nicenum(g["referenced_bytes"])
+                  ("referenced", size, nice(g["referenced_bytes"])
                    if isinstance(g.get("referenced_bytes"), int) else None)]
         diffs += [f"{name}: {what} {a} != {b}" for what, a, b in checks if a != b]
     diffs += [f"{name}: not at that txg" for name in sorted(got) if name not in want]
@@ -2515,7 +2548,7 @@ def judge_list(args, oracle, members, work, assume=(), extra=(), control=False):
         if txg not in oracle.by_txg:
             # Older than the oracle's listings reach: not judged.
             return doc
-        outcomes[label], diffs = compare_listing(oracle.by_txg[txg], doc, proc.returncode)
+        outcomes[label], diffs = compare_listing(oracle.by_txg[txg], doc, proc.returncode, oracle.nicenum)
         at.append(txg)
         if diffs:
             details[label] = diffs[:10] + ([f"... {len(diffs) - 10} more"] if len(diffs) > 10 else [])
