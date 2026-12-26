@@ -6,8 +6,9 @@
 //! raidz2, a filesystem tree, a removed vdev, a checkpoint, two
 //! top-level vdevs of mirrors and of raidz, a deduplicated volume, a
 //! filesystem on raidz1, a volume no uberblock leads to, volumes whose
-//! every block is there, compressed with lz4 and with gzip, and a volume
-//! and a filesystem that went down with writes in their intent logs).
+//! every block is there, compressed with lz4 and with gzip, a volume
+//! and a filesystem that went down with writes in their intent logs,
+//! and a mirror with a hole after it where a log device was).
 //! Then come records of `site: u16, offset: u16, how: u8, bytes…`, each
 //! one change to one thing the build stores ([`fixture::mutating`]): a
 //! block before its checksum is taken, a label before it is sealed, a
@@ -26,7 +27,7 @@ use crate::fixture::{self, mutating, Pool, Site};
 /// Member size: what the unit tests of the same fixtures use.
 pub const SIZE: u64 = 64 * LABEL_SIZE;
 /// How many pools there are to choose from.
-pub const POOLS: u8 = 14;
+pub const POOLS: u8 = 15;
 /// How many changes one input makes at most: a pool with more wrong
 /// with it than that reads as noise at the first block.
 pub const MAX_CHANGES: usize = 24;
@@ -108,11 +109,47 @@ pub fn build(n: u8) -> Vec<Vec<u8>> {
             members
         }
         // And a filesystem with one write in its.
-        _ => fixture::zpl_members_damaged(
+        13 => fixture::zpl_members_damaged(
             &mut Pool::mirror("tank", 0x424f, 12).txgs(&txgs),
             SIZE,
             fixture::ZplDamage::LogLeft,
         ),
+        // A mirror, and after it the hole a log device leaves when it
+        // is taken out of a pool: the labels count two top-level vdevs
+        // and describe one, `device_removal` is not active, and what
+        // says the other is a hole is the pool's own configuration in
+        // its MOS — a block like any other, and as open to change.
+        _ => {
+            use zfs_ondisk::nvlist::{encode::list, Value};
+            let mut pool = Pool::mirror("tank", 0x4250, 12).txgs(&txgs);
+            let mut members = vec![vec![0u8; SIZE as usize]; 2];
+            let mut a = fixture::Alloc::new(0x20_0000);
+            a.config = Some(list(vec![
+                ("name", Value::String("tank".into())),
+                (
+                    "vdev_tree",
+                    Value::List(list(vec![
+                        ("type", Value::String("root".into())),
+                        ("id", Value::Uint64(0)),
+                        (
+                            "children",
+                            Value::ListArray(vec![list(vec![
+                                ("type", Value::String("hole".into())),
+                                ("id", Value::Uint64(1)),
+                                ("guid", Value::Uint64(0)),
+                                ("is_hole", Value::Uint64(1)),
+                            ])]),
+                        ),
+                    ])),
+                ),
+            ]));
+            fixture::build_sample_mos(&mut pool, &mut members, &mut a);
+            pool.vdev_children = 2;
+            for (i, m) in members.iter_mut().enumerate() {
+                pool.write_labels(i, m);
+            }
+            members
+        }
     }
 }
 

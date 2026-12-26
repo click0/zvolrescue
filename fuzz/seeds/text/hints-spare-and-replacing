@@ -1,0 +1,1 @@
+{"tops": [{"kind": "raidz", "ashift": 12, "nparity": 2, "children": [{"kind": "disk", "members": ["m0"]}, {"kind": "spare", "members": ["m1", "m2"]}, {"kind": "replacing", "members": [null, "m3"]}, {"kind": "file", "members": [{"path": "m4", "base": 0}]}]}, {"kind": "file", "ashift": 9, "members": ["m5"]}]}

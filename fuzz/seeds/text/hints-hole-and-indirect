@@ -1,0 +1,1 @@
+{"name": "tank", "ashift": 12, "tops": [{"kind": "mirror", "members": ["m0", "m1"]}, {"kind": "hole"}, {"kind": "indirect", "comment": "removed"}, {"kind": "mirror", "ashift": 9, "members": ["m2", "m3"]}]}

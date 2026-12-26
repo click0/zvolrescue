@@ -85,6 +85,16 @@ before OpenZFS 2.0.
   `zvolrescue-testdata` showed empty on the pools published before. All
   six are published (`sat-<name>-v1`), pinned and judged with the rest.
 
+* **The fuzz targets read the pools of this round.** The pools the
+  `pool` target damages under their checksums, and the programs are then
+  run over, gain one with a hole where a log device was — its labels
+  count a vdev that only the configuration in its MOS accounts for, and
+  that configuration is a block like any other — and the target notes
+  what was taken out of a pool before it reads, as the programs do. The
+  `text` target starts from layouts that keep the place of a hole and of
+  a removed vdev, and from one whose vdevs nest (a spare standing in, a
+  replacing unfinished).
+
 ### Fixed
 
 * **A pool that gave up its log device was missing a vdev.** A log

@@ -12,7 +12,8 @@
 //! to survive without a panic, a hang, or memory without bound.
 //!
 //! The input: one byte for the pool (a mirror, a raidz, a filesystem
-//! tree, a removed vdev, a checkpoint, two top-level vdevs, …), then
+//! tree, a removed vdev, a hole, a checkpoint, two top-level vdevs, …),
+//! then
 //! records of `site: u16, offset: u16, how: u8, bytes…` — what to store
 //! where (`zfs_read::damaged`). An input of the one byte is the pool as
 //! built. The example `mkdamaged` writes the same pool out as member
@@ -120,8 +121,21 @@ fn tour(members: Vec<Vec<u8>>) {
             let _ = carve::root_at(source, hit.offset, hit.found);
         }
     }
-    for pool in assemble(&scans) {
+    for mut pool in assemble(&scans) {
         let _ = (pool.readable(), pool.missing_tops(), pool.vacant_leaves());
+        // What the pool itself says was taken out of it, noted before
+        // anything is read, as the programs note it: a hole is no
+        // missing vdev, and what was on a removed one is read where the
+        // pool moved it. The configuration that says so is a block of
+        // the MOS, and here it may say anything.
+        let gone = dsl::gone_tops_of(&scans, devices(), &bases, &pool, &[]);
+        pool.note_gone(gone);
+        let _ = (
+            pool.readable(),
+            pool.missing_tops(),
+            pool.missing_top_count(),
+            pool.hole_tops.len(),
+        );
         let labelled = uberblock_candidates(&scans, &pool);
         let _ = select_uberblock(&labelled, TxgSelect::Newest);
         let _ = select_uberblock(&labelled, TxgSelect::Before(1_757_100_006));
@@ -136,7 +150,6 @@ fn tour(members: Vec<Vec<u8>>) {
             )
         });
         let _ = dsl::pool_config(&scans, devices(), &bases, &pool, &[]);
-        let _ = dsl::removed_tops_of(&scans, devices(), &bases, &pool, &[]);
         let mut opened = 0;
         for c in candidates.iter().rev() {
             let Ok(mos) = dsl::open_mos_at(&reader, c) else {

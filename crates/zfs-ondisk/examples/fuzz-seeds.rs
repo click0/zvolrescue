@@ -264,7 +264,7 @@ fn main() {
     // The pool target: the first byte is the pool, and nothing after it
     // is the pool as built. One with a change, to show the shape: site
     // 0, offset 0x10, store two bytes.
-    for n in 0..14u8 {
+    for n in 0..15u8 {
         put(out, "pool", &format!("pool-{n}"), &[n]);
     }
     put(
@@ -358,6 +358,22 @@ fn main() {
         "text",
         "hints-draid-and-mirror",
         b"\x01{\"guid\": \"0x4242\", \"tops\": [{\"kind\": \"draid\", \"ashift\": 9, \"nparity\": 1, \"draid_ndata\": 2, \"draid_nspares\": 1, \"draid_ngroups\": 1, \"members\": [\"m0\", \"m1\", \"m2\", \"m3\"]}, {\"kind\": \"mirror\", \"ashift\": 12, \"members\": [\"m4\", \"m5\"]}]}",
+    );
+    // A pool two vdevs were taken out of, each keeping its place, and
+    // a vdev whose `ashift` is its own.
+    put(
+        out,
+        "text",
+        "hints-hole-and-indirect",
+        b"\x01{\"name\": \"tank\", \"ashift\": 12, \"tops\": [{\"kind\": \"mirror\", \"members\": [\"m0\", \"m1\"]}, {\"kind\": \"hole\"}, {\"kind\": \"indirect\", \"comment\": \"removed\"}, {\"kind\": \"mirror\", \"ashift\": 9, \"members\": [\"m2\", \"m3\"]}]}",
+    );
+    // Vdevs that nest: a raidz with a slot a spare stands in and one
+    // being replaced, and a mirror of two single devices.
+    put(
+        out,
+        "text",
+        "hints-spare-and-replacing",
+        b"\x01{\"tops\": [{\"kind\": \"raidz\", \"ashift\": 12, \"nparity\": 2, \"children\": [{\"kind\": \"disk\", \"members\": [\"m0\"]}, {\"kind\": \"spare\", \"members\": [\"m1\", \"m2\"]}, {\"kind\": \"replacing\", \"members\": [null, \"m3\"]}, {\"kind\": \"file\", \"members\": [{\"path\": \"m4\", \"base\": 0}]}]}, {\"kind\": \"file\", \"ashift\": 9, \"members\": [\"m5\"]}]}",
     );
     put(out, "text", "time", b"\x022025-09-05T19:20:00Z");
     put(out, "text", "digests", b"\x03sha1,md5");
