@@ -461,6 +461,11 @@ recipe_ubuntu18() {
     openzfs_is 0.7
     DESCRIPTION="A mirror beside a raidz1 made on $(. /etc/os-release && echo "$PRETTY_NAME") with the ZFS on Linux in its kernel ($(zfs_version)): the pool, its features and every block of it as the code of 2017 wrote them, before encryption, device removal, allocation classes and project quotas. A dataset's header is of 2 KiB here, where every later release writes 4, and the pool's space maps are of the first version. Beside every satellite's datasets, \`vm/disk-gzip\` (8K blocks, gzip) and \`vm/disk-4k\` (4K blocks, lz4)."
     AUTOTRIM=""
+    # This release leaves the pool in the system's cache file when it is
+    # the last one exported, and its zdb, which reads that file before
+    # it imports anything, then finds the pool's name taken ("can't
+    # open: File exists"). No cache file for the zdb of an exported pool.
+    zdbe() { zdb -e -U /dev/null -p "$SEARCH" "$@"; }
     ALL="mirror-0a mirror-0b raidz1-0 raidz1-1 raidz1-2"
     make_members 256M $ALL
     create mirror $(paths mirror-0a mirror-0b) raidz1 $(paths raidz1-0 raidz1-1 raidz1-2)
