@@ -40,6 +40,12 @@
 #               checksummed and encrypted with no checksum
 #   parity      a raidz3 beside a dRAID of double parity whose distributed
 #               spare is at work, a replacing on it that did not finish
+#   stripe      two disks with no redundancy between them: a block of
+#               data in one place, and a volume of copies=2 on both
+#   mirror3     a mirror of three disks, the third attached to it later
+#   hole        two mirrors with the place between them where a log
+#               device was, and was removed from
+#   v28a9       a raidz1 of pool version 28 on disks of 512-byte sectors
 #
 # Every satellite holds the same few datasets — a volume of 8K blocks
 # with content lz4 shrinks, one of 16K blocks of the keystream, a
@@ -760,14 +766,118 @@ recipe_parity() {
     }
 }
 
+# The shapes of pool the others do not have (zvolrescue-testdata
+# ROADMAP, stage 5).
+#
+# No redundancy at all: what a pool of one disk is, and a pool that was
+# grown by adding another. What ZFS keeps more than once it keeps on
+# both — the copies of its own metadata, and of a dataset of copies=2 —
+# so that with a whole disk lost, those still read and nothing else does.
+recipe_stripe() {
+    DESCRIPTION="Two disks side by side with no redundancy between them — a pool grown by adding a disk, and in what it has to spare a pool of one: every block of data in one place, and the pool's own metadata in two or three, on both disks (ditto blocks). Beside every satellite's datasets, \`vm/disk-copies2\` (16K blocks, \`copies=2\`), each block of which is on both disks: with one of them lost it reads whole, and the other volumes in part."
+    ALL="disk-0 disk-1"
+    make_members 256M $ALL
+    create $(paths $ALL)
+    common_datasets
+    zfs create -s -V 24M -b 16K -o checksum=sha256 -o compression=off -o copies=2 "$POOL/vm/disk-copies2"
+    VOLS="$VOLS vm/disk-copies2"
+    initial_fill
+    rounds 0 3
+    # Or the build is not the satellite it says: a block of the volume
+    # of two copies with both on one disk is lost with that disk.
+    after_export() {
+        zdbe -ddddd "$POOL/vm/disk-copies2" > "$OUT/copies2.txt" 2>/dev/null || die "zdb -e -ddddd of vm/disk-copies2"
+        n=$(grep -c ' L0 .*DVA\[1\]=' "$OUT/copies2.txt" || true)
+        same=$(grep -Ec ' L0 .*DVA\[0\]=<([0-9]+):.*DVA\[1\]=<\1:' "$OUT/copies2.txt" || true)
+        rm -f "$OUT/copies2.txt"
+        say "vm/disk-copies2: $n data blocks of two copies, $same with both on one disk"
+        [ "$n" -gt 0 ] || die "vm/disk-copies2 has no block of two copies"
+        [ "$same" = 0 ] || die "$same block(s) of vm/disk-copies2 have both copies on one disk"
+    }
+}
+
+# A mirror has as much to spare as it has sides beyond one: of three,
+# two can be lost at the same place. The third side comes to it as a
+# third disk does in life, attached to a mirror of two and resilvered.
+recipe_mirror3() {
+    DESCRIPTION="One mirror of three disks: made of two, the third attached after round 1 (\`zpool attach\`) and resilvered, as a disk is added to a mirror before another is taken out of it. Two of its sides can be lost at the same place, and the third still reads."
+    ALL="mirror-0a mirror-0b mirror-0c"
+    make_members 256M $ALL
+    create mirror $(paths mirror-0a mirror-0b)
+    common_datasets; initial_fill
+    at_round() {
+        [ "$1" = 1 ] || return 0
+        say "mirror-0c attached"
+        zpool attach "$POOL" "$OUT/members/mirror-0a.img" "$OUT/members/mirror-0c.img"
+        zpool wait -t resilver "$POOL"
+    }
+    HISTORY_NOTE="After round 1, \`mirror-0c\` attached to the mirror and the resilver waited for."
+    rounds 0 3
+    [ "$(zpool status "$POOL" | grep -c 'mirror-0[abc]\.img  *ONLINE')" = 3 ] || die "the mirror has not three sides online"
+}
+
+# A top-level vdev taken out of a pool leaves its id behind, so that
+# the vdevs after it keep theirs: an indirect vdev where it held data
+# (the removal satellite), and a hole where it was a log device, which
+# holds none. No label says a hole: `vdev_children` counts it, and the
+# pool's configuration in the MOS names it.
+recipe_hole() {
+    DESCRIPTION="A mirror with a separate log device, a second mirror added to it after round 0, and the log device removed after round 1 (\`zpool remove\`): top-level vdevs 0 and 2 with a hole between them (\`type: 'hole'\` in the pool's configuration), as a pool has that was grown and then gave up its log. The removed device is no member of the pool any more, and not in the release."
+    ALL="mirror-0a mirror-0b log-0 mirror-2a mirror-2b"
+    make_members 256M mirror-0a mirror-0b mirror-2a mirror-2b
+    make_members 128M log-0
+    create mirror $(paths mirror-0a mirror-0b) log $(paths log-0)
+    common_datasets; initial_fill
+    at_round() {
+        case $1 in
+            0) say "a second mirror added"
+               zpool add "$POOL" mirror $(paths mirror-2a mirror-2b) ;;
+            1) say "the log device removed"
+               zpool remove "$POOL" "$OUT/members/log-0.img"
+               zpool wait -t remove "$POOL" 2>/dev/null || true
+               zpool status "$POOL" | grep -q 'log-0' && die "log-0 is still in the pool"
+               rm -f "$OUT/members/log-0.img"
+               ALL="mirror-0a mirror-0b mirror-2a mirror-2b" ;;
+        esac
+    }
+    HISTORY_NOTE="After round 0, a second mirror added (\`zpool add\`); after round 1, the log device removed (\`zpool remove\`)."
+    rounds 0 3
+    zdb -C "$POOL" | grep -q "type: 'hole'" || die "no hole in the pool's configuration: $(zdb -C "$POOL" | grep -E '^ +type:' | tr -s ' \n' ' ')"
+    zpool status "$POOL" | grep -q 'mirror-2' || die "the second mirror is not vdev 2"
+}
+
+# An old pool as old disks had it: sectors of 512 bytes, and the last
+# pool version before feature flags. On such sectors the MOS's header
+# is stored compressed — and by lzjb, lz4 being a feature.
+recipe_v28a9() {
+    DESCRIPTION="One raidz1 of three disks of 512-byte sectors (ashift 9) created with \`-o version=28\`: the pool version and the sector size of the pools of ten and more years ago. Its labels say version 28 and list no features, its volume is compressed with lzjb — and so is the header of its MOS, which on sectors of 512 bytes is stored compressed into one of them."
+    ALL="raidz1-0 raidz1-1 raidz1-2"
+    make_members 256M $ALL
+    ASHIFT=9
+    CREATE_OPTS="-o version=28"
+    COMPRESSION=lzjb
+    create raidz1 $(paths $ALL)
+    [ "$(zpool get -H -o value version "$POOL")" = 28 ] || die "the pool is not of version 28"
+    zdb -C "$POOL" | grep -Eq '^\s*ashift: 9$' || die "the raidz1 is not at ashift 9"
+    common_datasets; initial_fill
+    rounds 0 3
+    # Or the build is not the satellite it says.
+    after_export() {
+        bp=$(grep -m1 'bp = DVA' "$OUT/oracle/zdb-u-export.txt" || true)
+        say "the MOS's header: $(echo "$bp" | grep -Eo '(lzjb|lz4|uncompressed|size=[0-9a-f]+L/[0-9a-f]+P)' | tr '\n' ' ')"
+        echo "$bp" | grep -q ' lzjb ' || die "the MOS's header is not compressed with lzjb: $bp"
+        echo "$bp" | grep -q 'L/200P' || die "the MOS's header is not stored in one sector of 512 bytes: $bp"
+    }
+}
+
 freebsd_detach() {
     while read -r m md; do mdconfig -d -u "$md"; done < "$OUT/mds.txt"
 }
 
 # ---------------------------------------------------------------- build
 case $NAME in
-    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang|parity|freebsd14|debian12) ;;
-    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang parity freebsd14 debian12)" ;;
+    removal|checkpoint|spare|expand|special|ashift|slog|mmp|compat20|nofeatures|v28|freebsd|scale|large|cryptoff|gang|parity|freebsd14|debian12|stripe|mirror3|hole|v28a9) ;;
+    *) die "no satellite $NAME (removal checkpoint spare expand special ashift slog mmp compat20 nofeatures v28 freebsd scale large cryptoff gang parity freebsd14 debian12 stripe mirror3 hole v28a9)" ;;
 esac
 MAP=""
 say "$POOL ($TAG)"
