@@ -27,7 +27,9 @@ use crate::pool::{Member, PoolAssembly, TopVdev};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopHint {
     /// `mirror`, `raidz`, `draid`, `replacing`, `spare`, or `disk` for a
-    /// single-device top.
+    /// single-device top; `hole` or `indirect` for the place of a
+    /// top-level vdev that was taken out of the pool, which has no
+    /// member ([`TopHint::is_placeholder`]).
     pub kind: String,
     /// Parity level for raidz/draid.
     pub nparity: Option<u64>,
@@ -49,6 +51,18 @@ pub struct TopHint {
 }
 
 impl TopHint {
+    /// Whether this is the place of a vdev taken out of the pool and
+    /// not a vdev: `zpool remove` leaves the ids after it as they were,
+    /// a `hole` where a log device was and an `indirect` vdev where
+    /// one that held data was, so a layout has to keep the place for
+    /// the vdevs after it to be the ones a block pointer names. No
+    /// member is in it. What an indirect vdev's blocks were moved to,
+    /// the pool's own configuration says once its MOS is read
+    /// ([`crate::dsl::load_removed_vdevs`]).
+    pub fn is_placeholder(&self) -> bool {
+        matches!(self.kind.as_str(), "hole" | "indirect")
+    }
+
     /// Every leaf under this node, in vdev order.
     pub fn leaves(&self) -> Vec<Option<usize>> {
         if self.children.is_empty() {
@@ -92,7 +106,16 @@ impl LayoutHints {
     pub fn assemble(&self) -> PoolAssembly {
         let mut tops = Vec::with_capacity(self.tops.len());
         let mut devices = Vec::new();
+        let mut removed_tops = Vec::new();
         for (id, hint) in self.tops.iter().enumerate() {
+            // A place without a vdev is an id nothing describes, as it
+            // is when the labels are read: no label is a removed
+            // vdev's, and `vdev_children` counts it all the same. It
+            // is not missing: the layout says it was taken out.
+            if hint.is_placeholder() {
+                removed_tops.push(id as u64);
+                continue;
+            }
             let mut members = Vec::new();
             let mut count = Count::default();
             // The tree carries the vdev's own id, as a label's does: it
@@ -130,7 +153,7 @@ impl LayoutHints {
             // what the pool has turned on; nothing here claims otherwise.
             features_for_read: Vec::new(),
             tops,
-            removed_tops: Vec::new(),
+            removed_tops,
             removed_maps: Default::default(),
             former: Vec::new(),
             hosts: Vec::new(),
@@ -477,7 +500,16 @@ pub fn label_nvlist(
     asize: Option<u64>,
 ) -> NvList {
     let assembly = layout.assemble();
-    let t = &assembly.tops[top];
+    // By its id and not its place among the assembled: a layout with
+    // the place of a removed vdev in it assembles fewer vdevs than it
+    // lists. A place without a vdev has no leaf to write a label for,
+    // and the label of none is empty.
+    let Some(t) = assembly.tops.iter().find(|t| t.id == top as u64) else {
+        return encode::list(Vec::new());
+    };
+    let Some(member) = t.members.get(leaf) else {
+        return encode::list(Vec::new());
+    };
     let tree = tree_nvlist(&t.tree, Some((layout.ashift_of(top), asize)));
     encode::list(vec![
         ("version", Value::Uint64(5000)),
@@ -489,7 +521,7 @@ pub fn label_nvlist(
         ("txg", Value::Uint64(txg)),
         ("pool_guid", Value::Uint64(layout.guid.unwrap_or(0))),
         ("vdev_children", Value::Uint64(layout.tops.len() as u64)),
-        ("guid", Value::Uint64(assembly.tops[top].members[leaf].guid)),
+        ("guid", Value::Uint64(member.guid)),
         ("top_guid", Value::Uint64(t.guid)),
         ("vdev_tree", Value::List(tree)),
     ])
@@ -955,6 +987,58 @@ mod tests {
             let nv = label_nvlist(&l, top, 0, 100, None);
             let tree = nv.list("vdev_tree").expect("vdev_tree");
             assert_eq!(tree.u64("ashift"), Some(ashift), "top {top}");
+        }
+    }
+
+    /// The place of a vdev taken out of the pool holds no member and
+    /// keeps the ids after it. The assembly has no vdev there — as it
+    /// has none when the labels of such a pool are read, no label being
+    /// a removed vdev's — counts it, and does not call it missing; the
+    /// vdev after it is labelled with its own id. Left out, the vdev
+    /// after it was vdev #1, and every block pointer that names #2 led
+    /// nowhere.
+    #[test]
+    fn the_place_of_a_removed_vdev_keeps_the_ids_after_it() {
+        let first = layout(&[0, 1, 2, 3]);
+        let mut after = first.tops[0].clone();
+        after.members = vec![Some(4), Some(5), Some(6), Some(7)];
+        for kind in ["hole", "indirect"] {
+            let mut l = first.clone();
+            l.tops.push(TopHint {
+                kind: kind.into(),
+                nparity: None,
+                draid_ndata: None,
+                draid_nspares: None,
+                draid_ngroups: None,
+                ashift: None,
+                members: Vec::new(),
+                children: Vec::new(),
+            });
+            l.tops.push(after.clone());
+            assert!(l.tops[1].is_placeholder() && !l.tops[2].is_placeholder());
+            let assembly = l.assemble();
+            assert_eq!(
+                assembly
+                    .tops
+                    .iter()
+                    .map(|t| (t.id, t.tree.id))
+                    .collect::<Vec<_>>(),
+                vec![(0, 0), (2, 2)],
+                "{kind}"
+            );
+            assert_eq!(assembly.vdev_children, Some(3));
+            assert_eq!(assembly.removed_tops, vec![1]);
+            assert!(assembly.missing_tops().is_empty(), "{kind}");
+            assert_eq!(l.devices(), (0..8).collect::<Vec<_>>());
+            // The member after the place, under its vdev's own id.
+            let nv = label_nvlist(&l, 2, 3, 100, None);
+            assert_eq!(nv.u64("vdev_children"), Some(3));
+            assert_eq!(nv.list("vdev_tree").and_then(|t| t.u64("id")), Some(2));
+            assert_eq!(nv.u64("guid"), Some(assembly.tops[1].members[3].guid));
+            // No leaf is in the place, and none is labelled; nor is
+            // there an order of its members to look for.
+            assert!(label_nvlist(&l, 1, 0, 100, None).pairs.is_empty());
+            assert_eq!(ordered_groups(&l), vec![vec![0], vec![2]]);
         }
     }
 

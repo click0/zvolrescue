@@ -879,7 +879,8 @@ pub fn txg_candidates(
 }
 
 /// The top-level vdevs the configuration of this MOS has as removed:
-/// the ids of its indirect vdevs.
+/// the ids of its indirect vdevs, and of its holes — where a log device
+/// was, which leaves no mapping and was no less taken out.
 pub fn removed_at(mos: &DnodeArray<'_, '_>) -> Result<Vec<u64>, ReadError> {
     let dir = object_directory(mos)?;
     let config = dir
@@ -896,7 +897,7 @@ pub fn removed_at(mos: &DnodeArray<'_, '_>) -> Result<Vec<u64>, ReadError> {
         .unwrap_or(&[])
         .iter()
         .map(VdevNode::from_nvlist)
-        .filter(|n| n.kind == "indirect")
+        .filter(|n| matches!(n.kind.as_str(), "indirect" | "hole"))
         .map(|n| n.id)
         .collect())
 }
@@ -950,7 +951,14 @@ pub fn removed_tops_of(
         .features_for_read
         .iter()
         .any(|f| f == "com.delphix:device_removal");
-    if pool.missing_tops().is_empty() || !removal_active {
+    // A layout written by hand names no feature, and says which vdevs
+    // were taken out (SPEC F-65): those have their mappings asked for
+    // as the undescribed ones of a pool read by its labels have.
+    let said_removed = pool
+        .removed_tops
+        .iter()
+        .any(|id| !pool.removed_maps.contains_key(id));
+    if !said_removed && (pool.missing_tops().is_empty() || !removal_active) {
         return Vec::new();
     }
     let candidates = root_candidates(scans, pool, roots);

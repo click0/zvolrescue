@@ -1576,6 +1576,87 @@ fn hints_are_read_strictly() {
     assert!(err.contains("is not among the members given"), "{err}");
 }
 
+/// A pool a vdev was taken out of keeps the ids of the vdevs after it,
+/// and a layout written by hand keeps the place: `hole`, or `indirect`
+/// for one whose blocks the pool moved. It holds no member, and it is
+/// not missing — the layout says it was removed. There was no word for
+/// it: the vdev after a removed one could be written only as the one
+/// before, and no block pointer that named it led anywhere.
+#[test]
+fn a_layout_keeps_the_place_of_a_removed_vdev() {
+    let dir = scratch("hints-place");
+    let (_, mut members) =
+        configured_two_top_members("tank", 0x7070, 12, [2, 3], &[(100, 1)], SIZE);
+    members.iter_mut().for_each(|m| wipe_configs(m));
+    let paths = write_members(&dir, &members);
+    let all: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let layout = |place: serde_json::Value| {
+        serde_json::json!({"ashift": 12, "tops": [
+            {"kind": "mirror", "members": [&paths[0], &paths[1]]},
+            {"kind": "mirror", "members": [&paths[2], &paths[3], &paths[4]]},
+            place]})
+    };
+    let with = |command: &str, hints: &serde_json::Value| {
+        let file = dir.join("layout.hints");
+        std::fs::write(&file, hints.to_string()).unwrap();
+        let file = file.to_string_lossy().into_owned();
+        let mut args = vec!["-q", "-f", "json", command];
+        args.extend(&all);
+        args.extend(["--hints", &file]);
+        run(&args)
+    };
+    for kind in ["hole", "indirect"] {
+        let hints =
+            layout(serde_json::json!({"kind": kind, "comment": "the log device, removed in 2024"}));
+        let (code, out, err) = with("list", &hints);
+        assert_eq!(code, 0, "{kind}: {err}");
+        assert_eq!(json(&out)["pool"], "tank", "{out}");
+        // Counted, and not missing.
+        let (code, out, err) = with("scan", &hints);
+        assert_eq!(code, 0, "{kind}: {err}");
+        let pool = &json(&out)["pools"][0];
+        assert_eq!(
+            pool["missing_tops"],
+            serde_json::json!([]),
+            "{kind}: {pool}"
+        );
+        assert_eq!(
+            pool["removed_tops"],
+            serde_json::json!([2]),
+            "{kind}: {pool}"
+        );
+
+        // It is a place and not a vdev: nothing is in it.
+        let held = layout(serde_json::json!({"kind": kind, "members": [null]}));
+        let (code, _, err) = with("list", &held);
+        assert_eq!(code, 1, "{kind}: {err}");
+        assert!(
+            err.contains(&format!(
+                "tops[2]: a {kind} is the place of a vdev that was taken out of the pool"
+            )) && err.contains("it takes no members"),
+            "{kind}: {err}"
+        );
+        // And a top-level vdev's: inside one, a member that is gone is null.
+        let mut inside = layout(serde_json::json!({"kind": kind}));
+        inside["tops"][1] = serde_json::json!({"kind": "mirror", "children": [
+            {"kind": "disk", "members": [&paths[2]]}, {"kind": kind}]});
+        let (code, _, err) = with("list", &inside);
+        assert_eq!(code, 1, "{kind}: {err}");
+        assert!(
+            err.contains("the place of a removed vdev is a top-level vdev's"),
+            "{kind}: {err}"
+        );
+    }
+    // A layout of places alone has nothing to read.
+    let empty = serde_json::json!({"ashift": 12, "tops": [{"kind": "hole"}, {"kind": "indirect"}]});
+    let (code, _, err) = with("list", &empty);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("every top-level vdev is the place of a removed one"),
+        "{err}"
+    );
+}
+
 /// The template `scan` prints for a vdev is a layout the hints take
 /// when the vdev is one disk, too. A disk that is a vdev by itself —
 /// the top of a stripe, a leaf beside a spare in a dRAID — was written

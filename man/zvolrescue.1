@@ -127,6 +127,21 @@ An
 .Ql ashift
 further down, in a group nested in a vdev, is refused with exit
 status 1: what is under a top-level vdev shares its.
+A pool that a vdev was taken out of
+.Pq Ql zpool remove
+keeps the ids of the vdevs after it, which are what a block pointer
+names them by, and the layout keeps the place: a top-level vdev of
+.Ql kind
+.Ql hole ,
+where a log device was, or
+.Ql indirect ,
+where one was that held data.
+It takes no members and no other key but a
+.Ql comment ;
+where the blocks of an indirect vdev went, the pool's own
+configuration says once its MOS is read.
+Left out, the vdev after it stands one place too early, and nothing
+that is on it reads.
 The
 .Ql tree
 of each vdev in the JSON of

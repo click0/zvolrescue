@@ -13,6 +13,32 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
+## Unreleased
+
+**A pool a vdev was taken out of can be described by hand, and the
+published pools are read without what their labels say.** The test data
+was held to the two ways into a pool whose labels no longer describe it
+— the object-set headers `zvolcarve roots` finds, and a layout written
+by hand — on the golden pool alone, and v0.9.22 fixed a search for
+headers that found none on a pool of 512-byte sectors, which a published
+pool has had since November. Every published pool is read both ways now;
+that needed the layout to say a thing it could not.
+
+### Added
+
+* **A layout keeps the place of a removed vdev.** A pool that a
+  top-level vdev was taken out of (`zpool remove`) keeps the ids of the
+  vdevs after it, which are what a block pointer names them by.
+  `--hints` had no word for the place: the vdev after a removed one
+  could be written only as the one before, and nothing that was on it
+  read. A top-level vdev of kind `hole` — where a log device was — or
+  `indirect` — where one was that held data — holds the place, takes no
+  member, and is not reported missing; where an indirect vdev's blocks
+  went, the pool's own configuration says once its MOS is read, as it
+  does when the labels are read. Found by the published pool of a
+  removed mirror, the first time it was read through a layout: all of it
+  comes back, bit for bit.
+
 ## v0.9.22 — 2026-12-23
 
 **A pool of 512-byte sectors has a way in when its uberblocks are gone,

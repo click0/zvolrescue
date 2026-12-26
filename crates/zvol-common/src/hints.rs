@@ -26,7 +26,12 @@
 //! vdevs of 12 — and the pool's may be left out when every one does.
 //! Order is the vdev's own order — it is what a DVA addresses — so it
 //! matters, and getting it wrong shows up as failed checksums, never as
-//! wrong data.
+//! wrong data. That holds for the top-level vdevs too: a pool a vdev was
+//! taken out of (`zpool remove`) keeps the ids of the ones after it, and
+//! the layout keeps its place with `{ "kind": "hole" }` — or
+//! `"indirect"`, which is what the pool calls one whose blocks it moved
+//! elsewhere. It takes no members; where the blocks of an indirect vdev
+//! went, the pool's own configuration says once its MOS is read.
 //!
 //! A key that is none of these is refused: one misspelt is one left
 //! out, and what stands for a key left out is a default. `comment`,
@@ -127,6 +132,30 @@ fn top_hint(
         .and_then(Json::as_str)
         .ok_or_else(|| format!("hints: {what}.kind is required (mirror, raidz, draid, disk)"))?
         .to_string();
+    // The place of a vdev taken out of the pool: nothing is in it, and
+    // nothing can be said of it but that it is there.
+    if matches!(kind.as_str(), "hole" | "indirect") {
+        if nested {
+            return Err(format!(
+                "hints: {what}.kind {kind:?}: the place of a removed vdev is a top-level vdev's; inside one, a member that is gone is null"
+            ));
+        }
+        if let Some(key) = t.keys().find(|k| !matches!(k.as_str(), "kind" | "comment")) {
+            return Err(format!(
+                "hints: {what}: a {kind} is the place of a vdev that was taken out of the pool and holds no member; it takes no {key}"
+            ));
+        }
+        return Ok(TopHint {
+            kind,
+            nparity: None,
+            draid_ndata: None,
+            draid_nspares: None,
+            draid_ngroups: None,
+            ashift: None,
+            members: Vec::new(),
+            children: Vec::new(),
+        });
+    }
     let mut members = Vec::new();
     let mut children = Vec::new();
     match (t.get("members"), t.get("children")) {
@@ -227,7 +256,7 @@ fn top_hint(
     // was taken as written and failed later as "no verified uberblock
     // matches the requested TXG; available: " — exit 3, an empty list,
     // and no word about the layout file.
-    const KINDS: [&str; 7] = [
+    const KINDS: [&str; 9] = [
         "mirror",
         "raidz",
         "draid",
@@ -235,6 +264,8 @@ fn top_hint(
         "file",
         "replacing",
         "spare",
+        "hole",
+        "indirect",
     ];
     if !KINDS.contains(&kind.as_str()) {
         return Err(format!(
@@ -359,13 +390,20 @@ pub fn load(file: &Path, paths: &[PathBuf]) -> Result<Hints, String> {
     if tops.is_empty() {
         return Err("hints: no top-level vdev described".into());
     }
+    if tops.iter().all(TopHint::is_placeholder) {
+        return Err(
+            "hints: every top-level vdev is the place of a removed one — at least one has to hold a member to read anything".into(),
+        );
+    }
     // One ashift for the pool, or each top-level vdev's own: a pool
     // whose vdevs differ — raidz of 512-byte disks, then one of 4Kn —
     // could be described with neither value, and read with a third of
     // its blocks failing their checksums under either.
-    let ashift = match (pool_ashift, tops.iter().find(|t| t.ashift.is_none())) {
+    // The place of a removed vdev has no sectors to give a size of.
+    let mut held = tops.iter().filter(|t| !t.is_placeholder());
+    let ashift = match (pool_ashift, held.clone().find(|t| t.ashift.is_none())) {
         (Some(a), _) => a,
-        (None, None) => tops[0].ashift.unwrap_or(9),
+        (None, None) => held.next().and_then(|t| t.ashift).unwrap_or(9),
         (None, Some(_)) => {
             return Err(
                 "hints: ashift is required — it is what a raidz or a dRAID lays its columns out by; give the pool's, or its own in every top-level vdev".into(),

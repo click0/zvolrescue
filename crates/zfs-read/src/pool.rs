@@ -104,8 +104,9 @@ pub struct PoolAssembly {
     /// Top-level vdevs the pool's own configuration says were removed
     /// (SPEC F-69): counted in `vdev_children`, described by no label —
     /// removal is what took their members away — and not missing. Only
-    /// the MOS knows; empty until [`PoolAssembly::note_removed_tops`]
-    /// has been told.
+    /// the MOS knows, or whoever wrote the layout by hand and kept a
+    /// removed vdev's place in it (SPEC F-65); otherwise empty until
+    /// [`PoolAssembly::note_removed_tops`] has been told.
     pub removed_tops: Vec<u64>,
     /// The mapping each of [`removed_tops`](Self::removed_tops) left
     /// behind, as the newest configuration that reads has it. A reader
@@ -212,7 +213,17 @@ impl PoolAssembly {
             .into_iter()
             .filter(|(id, _)| !self.tops.iter().any(|t| t.id == *id))
             .collect();
-        self.removed_tops = self.removed_maps.keys().copied().collect();
+        // What a hand-written layout said was taken out stays so: a
+        // hole — the place of a log device — leaves no mapping for the
+        // MOS to name it by.
+        let mut known: Vec<u64> = std::mem::take(&mut self.removed_tops)
+            .into_iter()
+            .filter(|id| !self.tops.iter().any(|t| t.id == *id))
+            .chain(self.removed_maps.keys().copied())
+            .collect();
+        known.sort_unstable();
+        known.dedup();
+        self.removed_tops = known;
     }
 
     /// Whether a device removed from top-level vdev `top` is among the
