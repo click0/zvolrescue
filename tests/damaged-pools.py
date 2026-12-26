@@ -21,7 +21,8 @@ What is held to:
 * a report built from the run's evidence log verifies, with nothing changed
   since;
 * the members are as they were, nothing is written beside the outputs asked
-  for, and no control character reaches the terminal.
+  for, and no character a terminal obeys or does not show reaches it
+  (`hidden`).
 
 BINDIR holds the programs and `examples/mkdamaged`. Built with
 `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true` and
@@ -43,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 LIMIT_SECONDS = 60
 LIMIT_KIB = 1536 * 1024
@@ -75,6 +77,28 @@ def each(value):
         for v in value:
             yield from each(v)
 
+
+def hidden(text):
+    r"""The characters of what a program printed that a terminal obeys or
+    does not show: the controls (C0 but tab, newline and return; DEL;
+    C1, where U+009B starts an escape sequence as ESC [ does) and the
+    format characters and separators that reorder or break a line. The
+    programs print each of them as its code, in text and in JSON.
+
+    >>> hidden("tank/vm — 3 block(s)\n\tdone\r\n".encode())
+    []
+    >>> hidden(b"a\x7fb\x1b[2J")
+    ['U+001B', 'U+007F']
+    >>> hidden("a\u009b2J\u202ec\u2028d\u200be".encode())
+    ['U+009B', 'U+200B', 'U+2028', 'U+202E']
+    >>> hidden(b"not UTF-8: \xff\xfe")
+    []
+    """
+    return sorted({
+        f"U+{ord(c):04X}"
+        for c in text.decode(errors="replace")
+        if c not in "\t\n\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+    })
 
 class Case:
     def __init__(self, bindir, work):
@@ -126,7 +150,7 @@ class Case:
         if used.ru_maxrss > LIMIT_KIB:
             self.say(f"{used.ru_maxrss} KiB of memory", cmd)
         for name, text in (("output", o), ("error", e)):
-            bad = sorted({c for c in text if (c < 32 and c not in b"\t\n\r") or c == 127})
+            bad = hidden(text)
             if bad:
                 self.say(f"control characters on standard {name}: {bad}", cmd)
         return code, o

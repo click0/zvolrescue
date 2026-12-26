@@ -93,7 +93,11 @@ before OpenZFS 2.0.
   what was taken out of a pool before it reads, as the programs do. The
   `text` target starts from layouts that keep the place of a hole and of
   a removed vdev, and from one whose vdevs nest (a spare standing in, a
-  replacing unfinished).
+  replacing unfinished). `tests/damaged-pools.py`, which runs the
+  programs over those pools, holds what they print to no character a
+  terminal obeys or does not show: the C1 controls, the format
+  characters and the line separators with the rest, where it looked for
+  the C0 controls and DEL.
 
 ### Fixed
 
@@ -154,6 +158,19 @@ before OpenZFS 2.0.
   `tests/damaged-pools.py`, run for twenty minutes instead of CI's two:
   8027 damaged pools, and this the one finding. The fixture's own volume
   said four blocks under a tree that addresses three, and says three.
+
+* **`zvoltimeline -f json` let a name's hidden characters reach the
+  terminal.** The history's JSON went to standard output as the
+  serialiser gives it, and the serialiser escapes the control characters
+  below the space and no other. A name from the pool with a DEL in it, a
+  C1 control — `U+009B` starts an escape sequence as `ESC [` does — or
+  an override of the reading direction reached the terminal as one, in
+  the name and in every message that quotes it. The four other programs
+  print their documents through one function, which writes such a
+  character as its escape; `zvoltimeline` did not go through it, and
+  does now. The document reads the same, and a file given with `-o`
+  holds it unescaped, as before. Found by `tests/damaged-pools.py` under
+  another seed, on a pool damaged in the name of a dataset.
 
 ## v0.9.22 — 2026-12-23
 

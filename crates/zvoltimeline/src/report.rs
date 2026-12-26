@@ -838,13 +838,24 @@ pub fn run(g: &Global, spec: &PoolSpec, opts: &Options) -> u8 {
         },
         None => Box::new(zvol_common::stream::Out),
     };
-    let written = match g.format {
-        Format::Json => writeln!(
+    let written = match (g.format, &opts.output) {
+        // On standard output the document is printed as every other
+        // program prints its own: a character that is not seen as
+        // itself is its escape there. Written as the serialiser gives
+        // it — which escapes what JSON says it must, the controls below
+        // the space — a name from the pool with a DEL in it, a C1
+        // control or an override of the reading direction reached the
+        // terminal as one. A file has the document as it is.
+        (Format::Json, None) => {
+            zvol_common::stream::json(&serde_json::to_string_pretty(&json).expect("serialisable"));
+            Ok(())
+        }
+        (Format::Json, Some(_)) => writeln!(
             sink,
             "{}",
             serde_json::to_string_pretty(&json).expect("serialisable")
         ),
-        Format::Text => print_text(&out, &mut sink),
+        (Format::Text, _) => print_text(&out, &mut sink),
     };
     // The reader of a pipe given with `-o` left — `| head`, or `less`
     // quit part way down — which is nothing wrong with the run: it ends

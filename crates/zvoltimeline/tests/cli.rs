@@ -346,6 +346,63 @@ fn printed(args: &[&str]) -> (i32, String) {
     )
 }
 
+/// A name is whatever the pool says, and the history's JSON has it as
+/// it is. On standard output a character of it that a terminal obeys,
+/// or does not show, is its escape — as in the document of every other
+/// program, and as it was not here: the serialiser escapes the controls
+/// below the space and no other, and a DEL, a C1 control (`U+009B`
+/// starts an escape sequence as `ESC [` does) or an override of the
+/// reading direction reached the terminal. Found by a pool damaged in
+/// the name of a dataset (`tests/damaged-pools.py`). The document reads
+/// the same either way, and a file given with `-o` has it unescaped.
+#[test]
+fn the_json_on_standard_output_shows_every_character_of_a_name() {
+    let name = "a\u{7f}b\u{9b}2J\u{202e}c";
+    let dir = scratch("json-hidden");
+    let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1)]);
+    let mut members = vec![vec![0u8; SIZE as usize], vec![0u8; SIZE as usize]];
+    let mut a = Alloc::new(0x20_0000);
+    a.volume_name = Some(name);
+    build_sample_mos(&mut pool, &mut members, &mut a);
+    let paths = written(&dir, &pool, members);
+    let full = format!("tank/vm/{name}");
+    let named = |text: &str| {
+        let doc: serde_json::Value = serde_json::from_str(text).expect("JSON");
+        let events = doc["events"].as_array().expect("events").clone();
+        assert!(events.iter().any(|e| e["object"] == full.as_str()), "{doc}");
+        events
+    };
+
+    let (code, out) = printed(&["-f", "json", &paths[0], &paths[1]]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains(['\u{7f}', '\u{9b}', '\u{202e}']), "{out:?}");
+    assert!(out.contains("tank/vm/a\\u007fb\\u009b2J\\u202ec"), "{out}");
+    let events = named(&out);
+
+    let file = dir.join("history.json");
+    let (code, out) = printed(&[
+        "-f",
+        "json",
+        &paths[0],
+        &paths[1],
+        "-o",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(&full), "{text:?}");
+    assert_eq!(named(&text), events);
+
+    // The text has had it as text all along.
+    let (code, out) = printed(&[&paths[0], &paths[1]]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains(['\u{7f}', '\u{9b}', '\u{202e}']), "{out:?}");
+    assert!(
+        out.contains("tank/vm/a\\u{7f}b\\u{9b}2J\\u{202e}c"),
+        "{out}"
+    );
+}
+
 /// The history takes in the pool checkpoint (T-01): the uberblock of
 /// the moment `zpool checkpoint` was run is kept in the MOS when its
 /// transaction group has long left the rings, and the pool reads there

@@ -1868,6 +1868,8 @@ jobs:
           cargo build --release -p zfs-read --example mkdamaged
           export TMPDIR="$RUNNER_TEMP/damaged"
           mkdir -p "$TMPDIR"
+          # What counts as a character a terminal obeys, by example.
+          python3 -m doctest tests/damaged-pools.py
           python3 tests/damaged-pools.py target/release --seconds 120 --seed "$GITHUB_RUN_NUMBER" fuzz/seeds/pool fuzz/corpus/pool
       - uses: actions/upload-artifact@v4
         if: failure()
