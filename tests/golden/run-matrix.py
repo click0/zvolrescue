@@ -2856,14 +2856,20 @@ def nv_diff(want, got, at=""):
 LABEL_MAY_DIFFER = {"state", "txg"}
 
 
-def compare_scan(oracle, doc, roles, control):
+def compare_scan(oracle, doc, roles, control, whole=False):
     """`scan -vv` (its JSON) against what zdb and zpool printed of the
     pool. Returns (outcomes, details): per member `label` — the nvlist
     of the label it read against `zdb -l`, every key but the state and
     the TXG the same (on the control those too), `refused` where no
     label of it read; `uberblock txg N` — every copy of that uberblock
     that verifies against `zdb -u`; `pool` — the top-level vdevs it
-    assembled against `zpool status` and the labels' GUIDs.
+    assembled against `zpool status` and the labels' GUIDs. `whole`:
+    every member is given with its labels as they were (the control, and
+    a case that damages blocks by their pointers alone): every top-level
+    vdev `zpool status` names is then described, and what it does not
+    name was taken out of the pool, so the pool is readable and none of
+    its vdevs missing — whatever transaction group its newest readable
+    one is.
     """
     outcomes, details = {}, {}
     # With `multihost=on` the last slot of every ring is the heartbeat's
@@ -3021,6 +3027,11 @@ def compare_scan(oracle, doc, roles, control):
                 diffs.append(f"tops {sorted(t.get('id') for t in p.get('tops', []))} != {sorted(oracle.status_tops)}")
             if not p.get("readable"):
                 diffs.append("the undamaged pool not readable")
+        elif whole:
+            if not p.get("readable"):
+                diffs.append("every member is given, its labels whole, and the pool is said not readable")
+            if p.get("missing_tops"):
+                diffs.append(f"every member is given, its labels whole, and top-level vdev(s) {p['missing_tops']} are said missing")
         outcomes["pool"] = "mismatch" if diffs else "ok"
         if diffs:
             details["pool"] = diffs[:10]
@@ -3031,7 +3042,7 @@ def compare_scan(oracle, doc, roles, control):
     return outcomes, details
 
 
-def judge_scan(args, oracle, paths, members, work, extra=(), control=False):
+def judge_scan(args, oracle, paths, members, work, extra=(), control=False, whole=False):
     """`scan -vv` of the members, with the layout and maps the case
     gives (`--hints`, `--map`), held against the oracle (compare_scan)."""
     roles = {p: r for r, p in paths.items()}
@@ -3046,7 +3057,7 @@ def judge_scan(args, oracle, paths, members, work, extra=(), control=False):
         doc = json.loads(proc.stdout)
     except ValueError:
         return {"scan": "exit 0, no JSON on stdout"}, {}
-    return compare_scan(oracle, doc, roles, control)
+    return compare_scan(oracle, doc, roles, control, whole)
 
 
 def compare_report(report, outcomes, files, oracle_volumes):
@@ -3777,7 +3788,11 @@ def run_case(args, oracle, manifest, rng):
         scan_verdict = None
         if oracle.labels and oracle.has_volumes:
             control = not manifest.get("damage") and not recovery
-            s_out, s_detail = judge_scan(args, oracle, paths, members, work, extra, control)
+            # Blocks aimed at by their pointers, and nothing of a member
+            # or a label: the pool is all there to be assembled.
+            whole = (not recovery and bool(manifest.get("damage"))
+                     and all("target" in d for d in manifest["damage"]))
+            s_out, s_detail = judge_scan(args, oracle, paths, members, work, extra, control, whole)
             s_actual = classify(set(s_out.values()), False)
             scan_verdict = "defect" if s_actual == "defect" else "pass"
             result["scan"] = {"expected": "not defect", "actual": s_actual, "verdict": scan_verdict,

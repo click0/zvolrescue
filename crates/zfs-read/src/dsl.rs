@@ -19,9 +19,7 @@ use zfs_ondisk::zap::Value;
 use zfs_ondisk::Endian;
 
 use crate::dmu::{DnodeArray, ObjectReader};
-use crate::pool::{
-    root_candidates, select_uberblock, Candidate, CarvedRoot, PoolAssembly, TxgSelect,
-};
+use crate::pool::{root_candidates, Candidate, CarvedRoot, PoolAssembly};
 use crate::vdev::DeviceScan;
 use crate::zap::read_zap;
 use crate::zio::{PoolReader, ReadError};
@@ -961,7 +959,15 @@ pub struct Gone {
 /// log device has a hole and no such feature: its hole was a vdev
 /// missing, and the pool, every block of which read, "not readable".
 ///
-/// Best-effort by design: a pool whose MOS cannot be reached says
+/// Asked of the newest transaction group at which the configuration
+/// reads, as the pool itself is then read (SPEC F-10) and as its
+/// checkpoint and its configuration are asked for ([`txg_candidates`],
+/// [`pool_config`]). It was asked of the newest group alone: where
+/// that one's MOS did not open, the hole of a pool that read whole at
+/// the group before it stayed a vdev missing, and the pool "not
+/// readable".
+///
+/// Best-effort by design: a pool no MOS of which can be reached says
 /// nothing, and the ids stay missing, which they may well be. Reading
 /// the pool is what finds out.
 pub fn gone_tops_of(
@@ -982,43 +988,55 @@ pub fn gone_tops_of(
         return Gone::default();
     }
     let candidates = root_candidates(scans, pool, roots);
-    let Some(chosen) = select_uberblock(&candidates, TxgSelect::Newest) else {
+    if candidates.is_empty() {
         trace!(
             "indirect",
             "pool {:?}: no verified uberblock, so which vdevs were removed stays unknown",
             pool.name
         );
         return Gone::default();
-    };
+    }
     let reader = PoolReader::new(pool, devices).with_base_offsets(bases);
-    match open_mos_at(&reader, chosen) {
-        Ok(mos) => {
-            let removed: Vec<(u64, Rc<Mapping>)> = reader
-                .removed_mappings()
-                .into_iter()
-                .map(|(v, m)| (u64::from(v), m))
-                .collect();
-            let holes = holes_at(&mos).unwrap_or_default();
-            trace!(
-                "indirect",
-                "pool {:?}: the MOS at txg {} says top-level vdev(s) {:?} were removed, and {:?} are holes",
-                pool.name,
-                chosen.ub.txg,
-                removed.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
-                holes
-            );
-            Gone { removed, holes }
-        }
-        Err(e) => {
-            trace!(
-                "indirect",
-                "pool {:?}: MOS unreadable at txg {}, so which vdevs were removed stays unknown: {e}",
-                pool.name,
-                chosen.ub.txg
-            );
-            Gone::default()
+    for c in &candidates {
+        // Opening the MOS loads the mappings of its indirect vdevs into
+        // the reader; the holes are read from the same configuration.
+        match open_mos_at(&reader, c).and_then(|mos| holes_at(&mos)) {
+            Ok(holes) => {
+                let removed: Vec<(u64, Rc<Mapping>)> = reader
+                    .removed_mappings()
+                    .into_iter()
+                    .map(|(v, m)| (u64::from(v), m))
+                    .collect();
+                trace!(
+                    "indirect",
+                    "pool {:?}: the MOS at txg {} says top-level vdev(s) {:?} were removed, and {:?} are holes",
+                    pool.name,
+                    c.ub.txg,
+                    removed.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
+                    holes
+                );
+                return Gone { removed, holes };
+            }
+            Err(e) => {
+                trace!(
+                    "indirect",
+                    "pool {:?}: at txg {} which vdevs were removed did not read, and the group before it is asked: {e}",
+                    pool.name,
+                    c.ub.txg
+                );
+                // A device that refused a read has stopped the run.
+                if reader.medium_stop().is_some() {
+                    break;
+                }
+            }
         }
     }
+    trace!(
+        "indirect",
+        "pool {:?}: no transaction group says which vdevs were removed, so that stays unknown",
+        pool.name
+    );
+    Gone::default()
 }
 
 /// The removed vdevs of [`gone_tops_of`] alone.
@@ -2078,7 +2096,7 @@ mod carved_root_tests {
     use super::*;
     use crate::carve::{root_at, scan_member, Found, Options};
     use crate::fixture::{destroyed_zvol_members, zero_uberblock_rings, Pool};
-    use crate::pool::assemble;
+    use crate::pool::{assemble, select_uberblock, TxgSelect};
     use crate::vdev::scan_device;
     use zfs_ondisk::label::LABEL_SIZE;
     use zvolrescue_io::MemSource;
@@ -2460,6 +2478,77 @@ mod removed_tops_tests {
         assert!(assembly.readable());
         // A hole is no removal to date a transaction group by.
         assert!(assembly.removed_tops.is_empty());
+    }
+
+    /// The newest transaction group's MOS does not open, and the pool
+    /// reads whole at the one before it: the hole is asked of that one.
+    /// It was asked of the newest alone, and `scan` said of such a pool
+    /// "NOT readable", its hole a vdev MISSING, while `list` and `dump`
+    /// read all of it.
+    #[test]
+    fn a_hole_is_asked_of_the_newest_group_that_reads() {
+        use crate::fixture::build_sample_mos_variant;
+        use zfs_ondisk::nvlist::{encode::list, Value};
+
+        let mut pool = Pool::mirror("tank", 0x4242, 12).txgs(&[(100, 1), (101, 2)]);
+        let mut members = vec![vec![0u8; SIZE as usize], vec![0u8; SIZE as usize]];
+        // Two trees from one allocator, as a pool writes one group
+        // after another: the second where the first left off.
+        let mut a = Alloc::new(0x20_0000);
+        a.config = Some(list(vec![
+            ("name", Value::String("tank".into())),
+            (
+                "vdev_tree",
+                Value::List(list(vec![
+                    ("type", Value::String("root".into())),
+                    ("id", Value::Uint64(0)),
+                    (
+                        "children",
+                        Value::ListArray(vec![list(vec![
+                            ("type", Value::String("hole".into())),
+                            ("id", Value::Uint64(1)),
+                            ("guid", Value::Uint64(0)),
+                            ("is_hole", Value::Uint64(1)),
+                        ])]),
+                    ),
+                ])),
+            ),
+        ]));
+        let older = build_sample_mos_variant(&mut members, &mut a, true);
+        a.born = Some(101);
+        let newer = build_sample_mos_variant(&mut members, &mut a, true);
+        pool.rootbp = Some(older);
+        pool.rootbp_by_txg = vec![(101, newer)];
+        pool.vdev_children = 2;
+        // The newest group's MOS, taken away on both sides.
+        let bp = BlkPtr::parse(&newer, Endian::Little).expect("root pointer");
+        let at = (LABEL_START_SIZE + bp.dva[0].offset) as usize;
+        for m in &mut members {
+            m[at..at + bp.psize as usize].fill(0);
+        }
+        for (i, m) in members.iter_mut().enumerate() {
+            pool.write_labels(i, m);
+        }
+        let (sources, scans) = scan_all(members);
+        let mut assembly = assemble(&scans).into_iter().next().expect("one pool");
+        assert_eq!(assembly.missing_tops(), vec![1]);
+        let devices: Vec<Option<&dyn BlockSource>> = sources
+            .iter()
+            .map(|s| Some(s as &dyn BlockSource))
+            .collect();
+        let bases = vec![0u64; sources.len()];
+        // The newest group does not open …
+        let candidates = root_candidates(&scans, &assembly, &[]);
+        assert_eq!(candidates[0].ub.txg, 101);
+        let reader = PoolReader::new(&assembly, devices.clone());
+        assert!(open_mos_at(&reader, &candidates[0]).is_err());
+        assert!(open_mos_at(&reader, &candidates[1]).is_ok());
+        // … and the one before it says what the labels cannot.
+        let gone = gone_tops_of(&scans, devices, &bases, &assembly, &[]);
+        assert_eq!((ids(&gone.removed), &gone.holes), (vec![], &vec![1]));
+        assembly.note_gone(gone);
+        assert!(assembly.missing_tops().is_empty());
+        assert!(assembly.readable());
     }
 
     /// A transaction group whose configuration has no indirect vdev,

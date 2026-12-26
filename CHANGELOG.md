@@ -112,6 +112,24 @@ before OpenZFS 2.0.
   a pool made for the case: a mirror with a log device, grown by a
   second mirror, the log device then removed.
 
+* **A hole, or a removed vdev, was asked of the newest transaction group
+  alone.** Which of a pool's top-level vdevs were taken out of it is in
+  the pool's own configuration, and the question went to the MOS of the
+  newest transaction group and no further. Where that one did not open —
+  every copy of its header overwritten — the pool was read whole at the
+  group before it, as it should be (exit 4, the newer group passed
+  over), and `scan` said of the same pool "NOT readable from scanned
+  members" and of its hole "no scanned member describes it MISSING";
+  with a removed vdev, the same. The question goes to the newest group
+  at which the configuration reads, which is the one the pool is then
+  read at. Found by reading the code while the fuzz targets ran — a
+  wrong word about a pool is nothing a fuzz target stops at — and held
+  to two published pools from now on: `sat-hole` and `sat-removal`, each
+  with every copy of its newest MOS header overwritten. The damage
+  matrix read both whole before the fix and found nothing to say of
+  `scan`: where every member is given with its labels as they were, it
+  holds `scan` now to the pool being readable and no vdev of it missing.
+
 ## v0.9.22 — 2026-12-23
 
 **A pool of 512-byte sectors has a way in when its uberblocks are gone,
