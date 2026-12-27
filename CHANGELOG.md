@@ -13,6 +13,20 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
+## Unreleased
+
+### Fixed
+
+* **A release was named by its number alone.** The title of a release
+  carries the lead line of its section here, and `release.yml` looked
+  for it on one line: wrapped over two, as the lead lines of `v0.9.22`
+  and `v0.9.23` are, it was not found, and the two went out as
+  "zvolrescue v0.9.22" and "zvolrescue v0.9.23". The lead line is read
+  as the bold that opens the section's first paragraph, on however many
+  lines, and CI reads it the same way on every push, so a title that
+  would not be found fails there and not at a release. The two titles
+  stay as they are: a published release is not rewritten.
+
 ## v0.9.23 — 2026-12-27
 
 **A pool a vdev was taken out of can be described by hand, and the

@@ -379,9 +379,14 @@ jobs:
           # line, so a release is named by what it did and not by its
           # number alone. Decided here, where the section is still in
           # hand, and handed to the next step in a file; a section with
-          # no lead line falls back to the number.
+          # no lead line falls back to the number. The lead line is the
+          # bold that opens the section's first paragraph, on however
+          # many lines the paragraph is wrapped: looked for on one line,
+          # it was not found where it ran over two, and `v0.9.22` and
+          # `v0.9.23` went out named by their numbers.
           headline=$(printf '%s\n' "$section" |
-            sed -n 's/^\*\*\([^*]*\)\*\*.*/\1/p' | head -1 | sed 's/[.:]$//')
+            awk 'NF { seen = 1; p = p (p == "" ? "" : " ") $0; next } seen { exit } END { print p }' |
+            sed -n 's/^\*\*\([^*]*\)\*\*.*/\1/p' | sed 's/[.:]$//')
           if [ -n "$headline" ]; then
             printf '%s' "zvolrescue $tag — $headline" > title.txt
           else
