@@ -1,6 +1,6 @@
 pkgbase = zvolrescue
 	pkgdesc = Read-only extraction of zvols and files from ZFS pools that no longer import
-	pkgver = 0.9.22
+	pkgver = 0.9.23
 	pkgrel = 1
 	url = https://github.com/click0/zvolrescue
 	arch = x86_64
@@ -9,7 +9,7 @@ pkgbase = zvolrescue
 	makedepends = cargo
 	depends = gcc-libs
 	depends = glibc
-	source = zvolrescue-0.9.22.tar.gz::https://github.com/click0/zvolrescue/archive/refs/tags/v0.9.22.tar.gz
+	source = zvolrescue-0.9.23.tar.gz::https://github.com/click0/zvolrescue/archive/refs/tags/v0.9.23.tar.gz
 	sha256sums = 3d7a6bfd4b65f7f3a0771af7da0d6774a54a286d13456ddf2b9ed35d59ab8b86
 
 pkgname = zvolrescue

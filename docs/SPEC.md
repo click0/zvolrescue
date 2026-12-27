@@ -1,6 +1,6 @@
 # zvolrescue — Technical Specification (ТЗ)
 
-**Status:** living document, revised 2026-12-23 (tool at v0.9.22) · **Owner:** Vladyslav V. Prodan
+**Status:** living document, revised 2026-12-27 (tool at v0.9.23) · **Owner:** Vladyslav V. Prodan
 
 **Ukrainian version:** [SPEC.uk.md](SPEC.uk.md) · **Companion tools:** [COMPANIONS.md](COMPANIONS.md)
 
@@ -763,6 +763,12 @@ long (F-64); a header is of the transaction group its pointers lead
 to, for `zvolcarve roots` as for the programs `--roots` is given to
 (F-10); and a scan of raw space stopped and resumed is the scan done
 in one pass, on a mirror as well (COMPANIONS C-08).
+`v0.9.23` gives a layout written by hand a place for a vdev that was
+taken out of the pool, `hole` or `indirect` (F-65), and asks which vdevs
+were taken out of the newest transaction group at which the pool's
+configuration reads, the one the pool is then read at (F-69); a dnode
+has the blocks its tree addresses, whatever its largest block id says
+(COMPANIONS C-12).
 `1.0.0` is the full release, and waits for what no CI can supply: three real-world incidents with
 documented outcomes ([REALWORLD-TESTS.md](REALWORLD-TESTS.md#incidents)
 says what counts as one, what its record holds and how one is taken

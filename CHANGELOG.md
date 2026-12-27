@@ -13,7 +13,7 @@ development milestone that names what changed when — the sections below
 are their record — and ships inside the next version that does get
 tagged. `v0.7.1` is the release that carries those six.
 
-## Unreleased
+## v0.9.23 — 2026-12-27
 
 **A pool a vdev was taken out of can be described by hand, and the
 published pools are read without what their labels say.** The test data
@@ -24,7 +24,11 @@ headers that found none on a pool of 512-byte sectors, which a published
 pool has had since November. Every published pool is read both ways now;
 that needed the layout to say a thing it could not. And the test data
 has six more pools: shapes no image had, and two made by the code of
-before OpenZFS 2.0.
+before OpenZFS 2.0. A round of fuzzing followed, and found three things:
+`scan` calling a pool a vdev was taken out of not readable once its
+newest MOS header was gone, a damaged block id that made a carved volume
+an image of 24576 TiB, and `zvoltimeline` printing a name's hidden
+characters to the terminal in its JSON.
 
 ### Added
 
